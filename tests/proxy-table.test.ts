@@ -1144,3 +1144,17 @@ test('N16: an appended template still passes the dead-rule check', () => {
   }
 })
 
+test('P2: routeFingerprint deduplicates standby profile IDs before capping', () => {
+  const base = {
+    enabled: true,
+    protocol: 'http',
+    host: 'proxy.test',
+    port: 8080,
+    localDirect: true,
+  }
+  assert.equal(
+    routeFingerprint({ ...base, backupProfileIds: ['a', 'a', 'b', 'c'] }),
+    routeFingerprint({ ...base, backupProfileIds: ['a', 'b', 'c'] }),
+  )
+})
+

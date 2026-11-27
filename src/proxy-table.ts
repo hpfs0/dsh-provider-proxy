@@ -24,6 +24,7 @@ import {
 } from './config.js'
 import { hostMatches, parseHostList } from './host-rules.js'
 import { defaultProxyProblem } from './proxy-address.js'
+import { uniqueBackupProfileIds } from './backup-profile-ids.js'
 import { resolveEndpoint, withEndpoint, type ProfileMap } from './presets.js'
 import type { DispatcherLike } from './fetch-router.js'
 
@@ -91,13 +92,7 @@ function normalizedRuleSet(raw: string | undefined): string[] {
  * list must not clear the card's health record.
  */
 export function routeFingerprint(input: RouteFingerprintInput): string {
-  const backups = Array.isArray(input.backupProfileIds)
-    ? input.backupProfileIds
-        .filter((id): id is string => typeof id === 'string')
-        .map(id => id.trim())
-        .filter(id => id.length > 0)
-        .slice(0, 3)
-    : []
+  const backups = uniqueBackupProfileIds(input.backupProfileIds)
   return JSON.stringify([
     input.protocol ?? 'http',
     String(input.host ?? '').trim(),
