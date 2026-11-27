@@ -342,6 +342,8 @@ export function apply(ctx: any, config?: ProxyConfig): void {
    * change from leaving through the preset the user just replaced.
    */
   let searchDedicatedProfileId = ''
+  let searchDedicatedStrategy = ''
+  let searchDedicatedIdentity = ''
   /**
    * Search traffic counters, kept apart from `hits` because the dashboard
    * classifies calls as `[推理]` / `[搜索]`. `hits` still counts proxied search
@@ -1402,13 +1404,25 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     // in flight keeps a working dispatcher.
     const split = plainSearchSplit(config)
     const previousSearch = searchDedicated
+    const previousSearchStrategy = searchDedicatedStrategy
+    const previousSearchIdentity = searchDedicatedIdentity
     searchDedicated = undefined
     searchDedicatedProfileId = ''
+    searchDedicatedStrategy = split.searchProxyStrategy
+    searchDedicatedIdentity = ''
     searchDedicatedProblem = undefined
     if (split.searchProxyStrategy === 'dedicated' && split.searchProxyProfileId.length > 0) {
+      const dedicatedRaw: Partial<ProviderProxyRouteValue> = {
+        enabled: true,
+        profileId: split.searchProxyProfileId,
+      }
+      searchDedicatedIdentity = routeCheckIdentity(
+        effectiveRoute(dedicatedRaw, defaultProxy, profiles),
+        localDirect,
+      )
       const built = buildRouteEntry(
         SEARCH_DEDICATED_KEY,
-        { enabled: true, profileId: split.searchProxyProfileId },
+        dedicatedRaw,
         {
           defaultProxy: normalizeDefaultProxy(defaultProxy),
           profiles,
@@ -1421,6 +1435,12 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         searchDedicated = built.entry
         searchDedicatedProfileId = split.searchProxyProfileId
       } else searchDedicatedProblem = bareMessage(built.problem)
+    }
+    if (
+      previousSearchStrategy !== searchDedicatedStrategy ||
+      previousSearchIdentity !== searchDedicatedIdentity
+    ) {
+      primaryFailures.delete(WEB_SEARCH_KEY)
     }
     if (previousSearch !== undefined) {
       // Retired like a table entry: a search stream that has not issued its

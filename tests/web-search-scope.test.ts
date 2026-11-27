@@ -223,3 +223,60 @@ test('disposing restores the original web.search', async () => {
     await proxy.close()
   }
 })
+
+test('switching dedicated search preset clears primaryFailures cooldown', async () => {
+  const proxyB = await startRecordingProxy()
+  const standby = await startRecordingProxy()
+  try {
+    // Get a guaranteed refused port by opening and closing a temporary server
+    const { createServer } = await import('node:http')
+    const deadServer = createServer()
+    await new Promise(resolve => deadServer.listen(0, '127.0.0.1', resolve))
+    const deadPort = (deadServer.address() as any).port
+    await new Promise(resolve => deadServer.close(resolve))
+
+    const profiles: Record<string, any> = {
+      A: {
+        protocol: 'http',
+        host: '127.0.0.1',
+        port: deadPort,
+        enableProxyFailover: true,
+        backupProfileIds: ['standby'],
+      },
+      B: {
+        protocol: 'http',
+        host: '127.0.0.1',
+        port: proxyB.port,
+        enableProxyFailover: true,
+        backupProfileIds: ['standby'],
+      },
+      standby: { protocol: 'http', host: '127.0.0.1', port: standby.port },
+    }
+    const config: any = {
+      providers: { get: () => ({}) },
+      proxyProfiles: { get: () => profiles },
+      searchProxyStrategy: 'dedicated',
+      searchProxyProfileId: 'A',
+    }
+    const mounted = mount(config)
+    await settle()
+
+    // First search fails on A's primary and fails over to standby, putting WEB_SEARCH_KEY in cooldown.
+    await mounted.web.search({ query: 'first' })
+    assert.equal(standby.seen.length, 1)
+
+    // Switch dedicated preset from A to healthy B and trigger rebuild.
+    config.searchProxyProfileId = 'B'
+    const rebuild = mounted.listeners.find(l => l.event === 'loader/volatile-update')
+    assert.ok(rebuild)
+    await Promise.resolve(rebuild.fn())
+    await settle()
+
+    await mounted.web.search({ query: 'second' })
+    assert.equal(proxyB.seen.length, 1, 'new dedicated primary B must be tried first, not skipped by A cooldown')
+    assert.equal(standby.seen.length, 1, 'standby must not receive the second search')
+  } finally {
+    await proxyB.close()
+    await standby.close()
+  }
+})
