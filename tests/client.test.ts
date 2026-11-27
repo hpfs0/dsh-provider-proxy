@@ -8853,3 +8853,13 @@ test('renaming and deleting a preset preserve route bindings and standby refs wh
   }
 })
 
+test('client.css has balanced braces across all rules', () => {
+  const stripped = clientCss.replace(/\/\*[\s\S]*?\*\//g, '')
+  let depth = 0
+  for (const ch of stripped) {
+    if (ch === '{') depth += 1
+    else if (ch === '}') depth -= 1
+    assert.ok(depth >= 0, 'client.css must not contain an unmatched closing brace')
+  }
+  assert.equal(depth, 0, 'client.css braces must balance')
+})
