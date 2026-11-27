@@ -8778,3 +8778,78 @@ test('N25 a11y: the restore picker stays in the tab order', async () => {
     restore()
   }
 })
+
+test('renaming and deleting a preset preserve route bindings and standby refs when routes have partial drafts', async () => {
+  let confirmText = ''
+  const { mod, restore } = loadBundle()
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        providers: {
+          sensenova: {
+            enabled: false,
+            profileId: 'HK-Proxy',
+            backupProfileIds: ['HK-Proxy'],
+            protocol: 'http',
+            host: '',
+            port: 0,
+          },
+        },
+        proxyProfiles: { 'HK-Proxy': { protocol: 'http', host: '127.0.0.1', port: 7891 } },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    // Edit an unrelated field on sensenova so draft['sensenova'] holds a partial delta.
+    findCheckbox(cardFor(render(), 'sensenova')).props.onChange({ target: { checked: true } })
+    await writeSettle()
+
+    // Rename HK-Proxy -> HK-Fast: sensenova's stored profileId & backupProfileIds must still move.
+    findButtons(profileManagerOf(render()))
+      .find(button => textsOf(button).includes('重命名'))
+      .props.onClick()
+    findInputsByPlaceholder(profileManagerOf(render()), '该代理预设的新名称：')[0]
+      .props.onChange({ target: { value: 'HK-Fast' } })
+    findButtons(profileManagerOf(render()))
+      .find(button => textsOf(button).includes('保存名称'))
+      .props.onClick()
+    await writeSettle()
+
+    const renameOps = harness.writes.at(-1).ops
+    assert.deepEqual(
+      renameOps.find(op => op.path.join('.') === 'providers.sensenova.profileId'),
+      { op: 'set', path: ['providers', 'sensenova', 'profileId'], value: 'HK-Fast' },
+      'partial draft must not hide stored profileId during rename',
+    )
+    assert.deepEqual(
+      renameOps.find(op => op.path.join('.') === 'providers.sensenova.backupProfileIds'),
+      { op: 'set', path: ['providers', 'sensenova', 'backupProfileIds'], value: ['HK-Fast'] },
+      'partial draft must not hide stored backupProfileIds during rename',
+    )
+
+    // Now delete HK-Fast while draft['sensenova'] still exists.
+    globalThis.window = {
+      ...globalThis.window,
+      confirm: text => {
+        confirmText = String(text)
+        return true
+      },
+    }
+    findButtons(profileManagerOf(render()))
+      .find(button => textsOf(button).includes('删除'))
+      .props.onClick()
+    await writeSettle()
+
+    assert.ok(confirmText.includes('sensenova'), 'delete prompt must still detect bound route')
+    const deleteOps = harness.writes.at(-1).ops
+    assert.deepEqual(
+      deleteOps.find(op => op.path.join('.') === 'providers.sensenova.backupProfileIds'),
+      { op: 'set', path: ['providers', 'sensenova', 'backupProfileIds'], value: [] },
+      'partial draft must not hide standby cleanup during delete',
+    )
+  } finally {
+    restore()
+  }
+})
+

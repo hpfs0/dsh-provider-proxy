@@ -3151,7 +3151,7 @@ function renderPage(ctx: any): unknown {
     const next = overlayDrafts(storedProfiles, profileDraft)
     delete next[from]
     next[to] = source
-    const routeState = { ...configured, ...draft }
+    const routeState = overlayDrafts(configured, draft)
     const defaultState = { ...storedDefault, ...defaultDraft }
     const refs = backupReferencesTo(routeState, next, defaultState, from)
     // Presets travel as one dictionary write, so carry every standby reference
@@ -3161,6 +3161,9 @@ function renderPage(ctx: any): unknown {
       const backupProfileIds = backupIdsAfterRename(value.backupProfileIds, from, to)
       if (backupProfileIds !== undefined) next[name] = { ...value, backupProfileIds }
     }
+    const full: Record<string, ProfileValue> = {}
+    for (const [presetName, value] of Object.entries(next)) full[presetName] = profileView(value)
+    const renamedEntry = full[to]
     const bound = routesBoundTo(routeState, from)
     const routeBackups = new Map<string, string[]>()
     for (const id of refs.routes) {
@@ -3173,6 +3176,16 @@ function renderPage(ctx: any): unknown {
     // left it naming a preset that no longer existed, and the next search was
     // refused as "preset missing" — a rename that broke search.
     const searchBound = globalSearchProfileId === from
+    const prevFromDraft = profileDraft[from]
+    const prevSearchProfileDraft = globalDraft.searchProxyProfileId
+    const prevDefaultBackupsDraft = defaultDraft.backupProfileIds
+    const prevRouteDrafts = new Map<string, { profileId?: string; backupProfileIds?: string[] }>()
+    for (const id of new Set([...bound, ...routeBackups.keys()])) {
+      prevRouteDrafts.set(id, {
+        profileId: draft[id]?.profileId,
+        backupProfileIds: draft[id]?.backupProfileIds,
+      })
+    }
     setProfileDraft((current: any) => {
       const nextDraft: any = {}
       for (const [name, value] of Object.entries(current)) {
@@ -3182,7 +3195,7 @@ function renderPage(ctx: any): unknown {
           ? value
           : { ...(value as any), backupProfileIds }
       }
-      nextDraft[to] = source
+      nextDraft[to] = renamedEntry
       return nextDraft
     })
     if (bound.length > 0 || routeBackups.size > 0) {
@@ -3201,9 +3214,9 @@ function renderPage(ctx: any): unknown {
     if (searchBound) editGlobal('searchProxyProfileId', to)
     invalidateTests(bound)
     saveMany(
-      '\u0000profile\u0000rename',
+      `\u0000profile\u0000rename\u0000${from}\u0000${to}`,
       [
-        { op: 'set', path: ['proxyProfiles'], value: next },
+        { op: 'set', path: ['proxyProfiles'], value: full },
         ...bound.map(id => ({ op: 'set', path: ['providers', id, 'profileId'], value: to })),
         ...[...routeBackups].map(([id, backupProfileIds]) => ({
           op: 'set',
@@ -3216,13 +3229,59 @@ function renderPage(ctx: any): unknown {
         ...(searchBound ? [{ op: 'set', path: ['searchProxyProfileId'], value: to }] : []),
       ],
       `${t.profileNameLabel} ${from} → ${to}`,
-      () => undefined,
+      () => {
+        setProfileDraft((current: any) => {
+          const nextDraft = { ...current }
+          if (nextDraft[to] === renamedEntry) delete nextDraft[to]
+          if (prevFromDraft !== undefined && nextDraft[from] === undefined) nextDraft[from] = prevFromDraft
+          return nextDraft
+        })
+        if (prevRouteDrafts.size > 0) {
+          setDraft((current: any) => {
+            const nextDraft = { ...current }
+            for (const [id, prev] of prevRouteDrafts) {
+              const entry = nextDraft[id]
+              if (entry === undefined) continue
+              const nextEntry = { ...entry }
+              if (bound.includes(id) && nextEntry.profileId === to) {
+                if (prev.profileId === undefined) delete nextEntry.profileId
+                else nextEntry.profileId = prev.profileId
+              }
+              if (routeBackups.has(id) && nextEntry.backupProfileIds === routeBackups.get(id)) {
+                if (prev.backupProfileIds === undefined) delete nextEntry.backupProfileIds
+                else nextEntry.backupProfileIds = prev.backupProfileIds
+              }
+              if (Object.keys(nextEntry).length === 0) delete nextDraft[id]
+              else nextDraft[id] = nextEntry
+            }
+            return nextDraft
+          })
+        }
+        if (defaultBackups !== undefined) {
+          setDefaultDraft((current: any) => {
+            if (current.backupProfileIds !== defaultBackups) return current
+            const nextDraft = { ...current }
+            if (prevDefaultBackupsDraft === undefined) delete nextDraft.backupProfileIds
+            else nextDraft.backupProfileIds = prevDefaultBackupsDraft
+            return nextDraft
+          })
+        }
+        if (searchBound) {
+          setGlobalDraft((current: any) => {
+            if (current.searchProxyProfileId !== to) return current
+            const nextDraft = { ...current }
+            if (prevSearchProfileDraft === undefined) delete nextDraft.searchProxyProfileId
+            else nextDraft.searchProxyProfileId = prevSearchProfileDraft
+            return nextDraft
+          })
+        }
+      },
     )
   }
 
   /** Delete one preset. Routes bound to it keep their id, and say it is gone. */
   const deleteProfile = (name: string): void => {
-    const routeState = { ...configured, ...draft }
+    const routeState = overlayDrafts(configured, draft)
     const defaultState = { ...storedDefault, ...defaultDraft }
     const next = overlayDrafts(storedProfiles, profileDraft)
     const bound = routesBoundTo(routeState, name)
@@ -3256,6 +3315,10 @@ function renderPage(ctx: any): unknown {
     ) {
       return
     }
+    const prevDeletedDraft = profileDraft[name]
+    const prevDefaultBackupsDraft = defaultDraft.backupProfileIds
+    const prevRouteBackupsDraft = new Map<string, string[] | undefined>()
+    for (const id of refs.routes) prevRouteBackupsDraft.set(id, draft[id]?.backupProfileIds)
     delete next[name]
     // Presets travel as one dictionary write: remove the deleted name from every
     // other preset's standby list in the same write.
@@ -3296,7 +3359,7 @@ function renderPage(ctx: any): unknown {
     const full: Record<string, ProfileValue> = {}
     for (const [presetName, value] of Object.entries(next)) full[presetName] = profileView(value)
     saveMany(
-      '\u0000profile\u0000delete',
+      `\u0000profile\u0000delete\u0000${name}`,
       [
         { op: 'set', path: ['proxyProfiles'], value: full },
         ...[...routeBackups].map(([id, backupProfileIds]) => ({
@@ -3309,14 +3372,45 @@ function renderPage(ctx: any): unknown {
           : [{ op: 'set', path: ['defaultProxy', 'backupProfileIds'], value: defaultBackups }]),
       ],
       `${t.profileNameLabel} ${name}`,
-      () => undefined,
+      () => {
+        if (prevDeletedDraft !== undefined) {
+          setProfileDraft((current: any) =>
+            current[name] === undefined ? { ...current, [name]: prevDeletedDraft } : current,
+          )
+        }
+        if (routeBackups.size > 0) {
+          setDraft((current: any) => {
+            const nextDraft = { ...current }
+            for (const [id, nextIds] of routeBackups) {
+              const entry = nextDraft[id]
+              if (entry === undefined || entry.backupProfileIds !== nextIds) continue
+              const nextEntry = { ...entry }
+              const prevIds = prevRouteBackupsDraft.get(id)
+              if (prevIds === undefined) delete nextEntry.backupProfileIds
+              else nextEntry.backupProfileIds = prevIds
+              if (Object.keys(nextEntry).length === 0) delete nextDraft[id]
+              else nextDraft[id] = nextEntry
+            }
+            return nextDraft
+          })
+        }
+        if (defaultBackups !== undefined) {
+          setDefaultDraft((current: any) => {
+            if (current.backupProfileIds !== defaultBackups) return current
+            const nextDraft = { ...current }
+            if (prevDefaultBackupsDraft === undefined) delete nextDraft.backupProfileIds
+            else nextDraft.backupProfileIds = prevDefaultBackupsDraft
+            return nextDraft
+          })
+        }
+      },
     )
   }
 
   /** One preset control: draft first, then a debounced write to its own key. */
   const bindProfile = (name: string, field: string) => (value: unknown) => {
     editProfile(name, field, value)
-    invalidateTests(routesBoundTo({ ...configured, ...draft }, name))
+    invalidateTests(routesBoundTo(overlayDrafts(configured, draft), name))
     save(
       `\u0000profile\u0000${name}\u0000${field}`,
       ['proxyProfiles', name, field],
@@ -3343,7 +3437,7 @@ function renderPage(ctx: any): unknown {
       ...current,
       [name]: { ...current[name], ...parts },
     }))
-    const bound = routesBoundTo({ ...configured, ...draft }, name)
+    const bound = routesBoundTo(overlayDrafts(configured, draft), name)
     invalidateTests(bound)
     saveMany(
       `\u0000profile\u0000${name}\u0000*paste`,
@@ -3851,7 +3945,7 @@ function renderPage(ctx: any): unknown {
       `${DEFAULT_PROFILE_LABEL} — ${endpointSummary(defaultView)}`,
     ),
     ...profileEntries.map(entry => {
-      const bound = routesBoundTo({ ...configured, ...draft }, entry.name)
+      const bound = routesBoundTo(overlayDrafts(configured, draft), entry.name)
       const why = defaultProxyProblem(entry.value)
       return h(
         'div',
