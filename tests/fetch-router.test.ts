@@ -515,3 +515,66 @@ test('P2-11: a stream created before a settings rebuild still completes', async 
     await proxyB.close()
   }
 })
+
+test('contextualIterable releases lease claim when factory throws synchronously', async () => {
+  const router = acquireFetchRouter()
+  let releases = 0
+  try {
+    const stream = router.wrap(
+      { dispatcher: { close: async () => {} }, onLeaseRelease: () => { releases += 1 } },
+      () => {
+        throw new Error('sync factory boom')
+      },
+    )
+    await assert.rejects(
+      async () => {
+        for await (const _ of stream) {
+          // unreachable
+        }
+      },
+      /sync factory boom/,
+    )
+    assert.equal(releases, 1, 'a synchronous factory throw must release the dispatcher claim')
+  } finally {
+    router.release()
+  }
+})
+
+test('aborting a 502 retry backoff with an ETIMEDOUT reason does not fail over to standby', async () => {
+  const primary = createServer((_req, res) => {
+    res.writeHead(502)
+    res.end('bad gateway')
+  })
+  const standby = await startRecordingProxy()
+  await new Promise(resolve => primary.listen(0, '127.0.0.1', resolve))
+  const router = acquireFetchRouter()
+  const primaryAgent = new ProxyAgent({ uri: `http://127.0.0.1:${(primary.address() as any).port}` })
+  const standbyAgent = new ProxyAgent({ uri: `http://127.0.0.1:${standby.port}` })
+  const controller = new AbortController()
+  try {
+    await assert.rejects(
+      () =>
+        router.run(
+          {
+            dispatcher: primaryAgent,
+            enableProxyFailover: true,
+            standbyDispatchers: [{ profileId: 'standby', dispatcher: standbyAgent }],
+            retryAttempts: 2,
+            retryBackoffBaseMs: 5000,
+            onRetry: () => {
+              queueMicrotask(() => controller.abort(new Error('ETIMEDOUT caller deadline')))
+            },
+          },
+          () => fetch('http://example.invalid/v1', { signal: controller.signal }),
+        ) as Promise<unknown>,
+      /ETIMEDOUT caller deadline/,
+    )
+    assert.equal(standby.seen.length, 0, 'caller abort during 5xx backoff must not fail over to standby')
+  } finally {
+    await primaryAgent.close()
+    await standbyAgent.close()
+    router.release()
+    await new Promise(resolve => primary.close(resolve))
+    await standby.close()
+  }
+})

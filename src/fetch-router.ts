@@ -453,6 +453,7 @@ function installSharedRouter(): RouterState {
       for (let i = 0; i < candidates.length; i++) {
         const candidate = candidates[i]
         while (true) {
+          let retry5xxDelay: number | undefined
           try {
             const response = await undiciFetch(input as never, {
               ...(init as Record<string, unknown> | undefined),
@@ -473,18 +474,16 @@ function installSharedRouter(): RouterState {
               try {
                 await response.body?.cancel?.()
               } catch {}
-              const delay = fullJitterBackoff(totalRetries - 1, baseBackoffMs)
-              if (delay > 0) await sleepWithSignal(delay, signal)
-              continue
-            }
-
-            if (candidate.kind === 'primary') {
-              setPrimaryRecovered()
+              retry5xxDelay = fullJitterBackoff(totalRetries - 1, baseBackoffMs)
             } else {
-              failoverProfileId = candidate.profileId
-              active.onFailover?.(candidate.profileId)
+              if (candidate.kind === 'primary') {
+                setPrimaryRecovered()
+              } else {
+                failoverProfileId = candidate.profileId
+                active.onFailover?.(candidate.profileId)
+              }
+              return response
             }
-            return response
           } catch (error: unknown) {
             lastError = error
             if (!isNetworkFailoverError(error)) throw error
@@ -503,7 +502,7 @@ function installSharedRouter(): RouterState {
               totalRetries += 1
               active.onRetry?.(totalRetries, error)
               const delay = fullJitterBackoff(totalRetries - 1, baseBackoffMs)
-              if (delay > 0) await sleepWithSignal(delay, signal)
+              await sleepWithSignal(delay, signal)
               continue
             }
 
@@ -511,6 +510,10 @@ function installSharedRouter(): RouterState {
               setPrimaryFailed()
             }
             break
+          }
+          if (retry5xxDelay !== undefined) {
+            await sleepWithSignal(retry5xxDelay, signal)
+            continue
           }
         }
       }
@@ -605,30 +608,35 @@ function contextualIterable(
             store.onLeaseRelease?.()
             return Promise.reject(value)
           }
-          const target = ensureIterator()
-          const operation = target[method]
-          if (typeof operation !== 'function') {
-            store.onLeaseRelease?.()
-            if (method === 'return') return Promise.resolve({ done: true, value })
-            return Promise.reject(value)
-          }
-          const result = Promise.resolve(
-            Reflect.apply(operation, target, method === 'next' ? [] : [value]),
-          )
-          // A stream that ends without ever issuing a request must release its
-          // claim too, or a retired dispatcher would never be closed at all.
-          return result.then(
-            outcome => {
-              if ((outcome as { done?: unknown } | undefined)?.done === true) {
-                store.onLeaseRelease?.()
-              }
-              return outcome
-            },
-            error => {
+          try {
+            const target = ensureIterator()
+            const operation = target[method]
+            if (typeof operation !== 'function') {
               store.onLeaseRelease?.()
-              throw error
-            },
-          )
+              if (method === 'return') return Promise.resolve({ done: true, value })
+              return Promise.reject(value)
+            }
+            const result = Promise.resolve(
+              Reflect.apply(operation, target, method === 'next' ? [] : [value]),
+            )
+            // A stream that ends without ever issuing a request must release its
+            // claim too, or a retired dispatcher would never be closed at all.
+            return result.then(
+              outcome => {
+                if ((outcome as { done?: unknown } | undefined)?.done === true) {
+                  store.onLeaseRelease?.()
+                }
+                return outcome
+              },
+              error => {
+                store.onLeaseRelease?.()
+                throw error
+              },
+            )
+          } catch (error) {
+            store.onLeaseRelease?.()
+            return Promise.reject(error)
+          }
         })
 
       return {

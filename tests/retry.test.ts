@@ -672,3 +672,57 @@ test('N29: e2e apply() - llm/stream retries transient 502 and records retry coun
     await origin.close()
   }
 })
+
+test('N29: e2e apply() - non-idempotent POST 502 records HTTP status 502 in lastUse.code', async () => {
+  const origin = await startOriginServer()
+  const proxy = await startPermanentStatusProxy(502)
+
+  const listeners: Array<{ event: string; fn: Function }> = []
+  const mockCtx: any = {
+    on: (event: string, fn: Function) => {
+      listeners.push({ event, fn })
+      return () => {}
+    },
+    effect: (fn: Function) => {
+      fn()
+      return () => {}
+    },
+  }
+
+  const config = {
+    providers: {
+      get: () => ({
+        'post-502': {
+          enabled: true,
+          protocol: 'http',
+          host: '127.0.0.1',
+          port: proxy.port,
+        },
+      }),
+    },
+    retryAttempts: { get: () => 2 },
+    localDirect: { get: () => false },
+  }
+
+  try {
+    apply(mockCtx, config as any)
+    const streamListener = listeners.find(l => l.event === 'llm/stream')
+    assert.ok(streamListener)
+
+    const wrappedStream = streamListener.fn({ provider: 'post-502' }, () =>
+      (async function* () {
+        const res = await globalThis.fetch(origin.url, { method: 'POST', body: '{}' })
+        yield res.status
+      })(),
+    )
+    const statuses = []
+    for await (const s of wrappedStream) statuses.push(s)
+    assert.deepEqual(statuses, [502])
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(mockCtx.providerProxyState.lastUse['post-502']?.ok, false)
+    assert.equal(mockCtx.providerProxyState.lastUse['post-502']?.code, '502')
+  } finally {
+    await proxy.close()
+    await origin.close()
+  }
+})

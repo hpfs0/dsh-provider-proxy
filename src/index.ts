@@ -812,6 +812,12 @@ export function apply(ctx: any, config?: ProxyConfig): void {
    * a useless "fetch failed" for every kind of outage.
    */
   const failureCodeOf = (error: unknown): string => {
+    if (!(error instanceof Error)) {
+      const status = (error as { status?: unknown } | null | undefined)?.status
+      if (typeof status === 'number' && Number.isInteger(status) && status >= 400) {
+        return String(status)
+      }
+    }
     const chain = causesOf(error)
     const names = chain
       .map(node => (node as { name?: unknown }).name)
