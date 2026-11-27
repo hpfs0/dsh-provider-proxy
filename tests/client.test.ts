@@ -8863,3 +8863,84 @@ test('client.css has balanced braces across all rules', () => {
   }
   assert.equal(depth, 0, 'client.css braces must balance')
 })
+
+test('consecutive preset deletes or rename-then-delete before snapshot refresh do not resurrect removed names', async () => {
+  const { mod, restore } = loadBundle()
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        providers: {},
+        proxyProfiles: {
+          A: { protocol: 'http', host: '127.0.0.1', port: 7891 },
+          B: { protocol: 'http', host: '127.0.0.1', port: 7892 },
+        },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+    globalThis.window = { ...globalThis.window, confirm: () => true }
+
+    // Delete A while snapshot.value.proxyProfiles still contains A, then delete B.
+    const deleteButtons = findButtons(profileManagerOf(render())).filter(b => textsOf(b).includes('删除'))
+    assert.equal(deleteButtons.length, 2)
+    deleteButtons[0].props.onClick()
+    findButtons(profileManagerOf(render())).find(b => textsOf(b).includes('删除')).props.onClick()
+    await writeSettle()
+
+    assert.equal(harness.writes.length, 2)
+    assert.deepEqual(harness.writes[1].ops, [{ op: 'set', path: ['proxyProfiles'], value: {} }])
+  } finally {
+    restore()
+  }
+})
+
+test('a refused preset rename rolls back tombstone and linked standby drafts on other presets', async () => {
+  const { mod, restore } = loadBundle()
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        providers: {},
+        proxyProfiles: {
+          A: { protocol: 'http', host: '127.0.0.1', port: 7891 },
+          B: {
+            protocol: 'http',
+            host: '127.0.0.1',
+            port: 7892,
+            enableProxyFailover: true,
+            backupProfileIds: ['A'],
+          },
+        },
+      },
+    })
+    harness.form.mutate = async () => {
+      throw new Error('revision conflict')
+    }
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    findButtons(profileManagerOf(render())).find(b => textsOf(b).includes('重命名')).props.onClick()
+    findInputsByPlaceholder(profileManagerOf(render()), '该代理预设的新名称：')[0]
+      .props.onChange({ target: { value: 'A-Renamed' } })
+    findButtons(profileManagerOf(render())).find(b => textsOf(b).includes('保存名称')).props.onClick()
+    await writeSettle()
+
+    const manager = profileManagerOf(render())
+    const managerTexts = textsOf(manager)
+    assert.ok(managerTexts.includes('A'), 'old preset name must reappear after rollback')
+    assert.ok(!managerTexts.includes('A-Renamed'), 'new preset name must be rolled back')
+    const selects: any[] = []
+    const collectSelects = (node: any): void => {
+      if (node === null || node === undefined || typeof node !== 'object') return
+      if (Array.isArray(node)) { node.forEach(collectSelects); return }
+      if (node.type === 'select') selects.push(node)
+      if (node.children) collectSelects(node.children)
+    }
+    collectSelects(manager)
+    assert.ok(
+      selects.some(s => s.props.value === 'A'),
+      'other preset standby selection must roll back to A',
+    )
+  } finally {
+    restore()
+  }
+})

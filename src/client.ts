@@ -344,15 +344,15 @@ function isPristineDefaultRoute(value: unknown): boolean {
  */
 function overlayDrafts<T extends object>(
   stored: Readonly<Record<string, T | undefined>> | undefined,
-  drafts: Readonly<Record<string, Partial<T> | undefined>> | undefined,
+  drafts: Readonly<Record<string, Partial<T> | null | undefined>> | undefined,
 ): Record<string, T> {
   const merged: Record<string, T> = {}
   for (const [id, value] of Object.entries(stored ?? {})) {
-    if (value === undefined) continue
+    if (value === undefined || drafts?.[id] === null) continue
     merged[id] = { ...value, ...(drafts?.[id] ?? {}) }
   }
   for (const [id, value] of Object.entries(drafts ?? {})) {
-    if (value === undefined || merged[id] !== undefined) continue
+    if (value === undefined || value === null || merged[id] !== undefined) continue
     merged[id] = { ...value } as T
   }
   return merged
@@ -2985,11 +2985,13 @@ function renderPage(ctx: any): unknown {
    * page renders, so a just-added preset appears before its write lands.
    */
   const storedProfiles = (snapshot.value?.proxyProfiles ?? {}) as Record<string, Partial<ProfileValue>>
-  const profileEntries = profileNames({ ...storedProfiles, ...profileDraft }).map(name => ({
+  const mergedProfiles = overlayDrafts(storedProfiles, profileDraft)
+  const profileEntries = profileNames(mergedProfiles).map(name => ({
     name,
-    value: profileView({ ...storedProfiles[name], ...profileDraft[name] }),
+    value: profileView(mergedProfiles[name]),
   }))
   const profileValueOf = (name: string): ProfileValue | undefined => {
+    if (profileDraft[name] === null) return undefined
     if (storedProfiles[name] === undefined && profileDraft[name] === undefined) return undefined
     return profileView({ ...storedProfiles[name], ...profileDraft[name] })
   }
@@ -3108,23 +3110,26 @@ function renderPage(ctx: any): unknown {
       setSaveError({ label: t.profileNameLabel, message: problem })
       return
     }
-    if (storedProfiles[name] !== undefined || profileDraft[name] !== undefined) {
+    if (profileValueOf(name) !== undefined) {
       setSavedNote(undefined)
       setSaveError({ label: t.profileNameLabel, message: t.profileNameTaken })
       return
     }
+    const prevDraftEntry = profileDraft[name]
+    const addedEntry = profileView({})
     const next = overlayDrafts(storedProfiles, profileDraft)
-    next[name] = profileView({})
+    next[name] = addedEntry
     setNewProfileName('')
-    setProfileDraft((current: any) => ({ ...current, [name]: profileView({}) }))
+    setProfileDraft((current: any) => ({ ...current, [name]: addedEntry }))
     // A new row is worthless if it is still collapsed under the manager or
     // scrolled out of view, so the manager is opened with the new row.
     setProfileManagerOpen(true)
-    writeProfiles(`\u0000profile\u0000add`, next, `${t.profileNameLabel} ${name}`, () => {
+    writeProfiles(`\u0000profile\u0000add\u0000${name}`, next, `${t.profileNameLabel} ${name}`, () => {
       setProfileDraft((current: any) => {
-        if (current[name] === undefined) return current
+        if (current[name] !== addedEntry) return current
         const nextDraft = { ...current }
-        delete nextDraft[name]
+        if (prevDraftEntry === undefined) delete nextDraft[name]
+        else nextDraft[name] = prevDraftEntry
         return nextDraft
       })
     })
@@ -3142,7 +3147,7 @@ function renderPage(ctx: any): unknown {
       setSaveError({ label: t.profileNameLabel, message: problem })
       return
     }
-    if (storedProfiles[to] !== undefined || profileDraft[to] !== undefined) {
+    if (profileValueOf(to) !== undefined) {
       setSavedNote(undefined)
       setSaveError({ label: t.profileNameLabel, message: t.profileNameTaken })
       return
@@ -3154,12 +3159,25 @@ function renderPage(ctx: any): unknown {
     const routeState = overlayDrafts(configured, draft)
     const defaultState = { ...storedDefault, ...defaultDraft }
     const refs = backupReferencesTo(routeState, next, defaultState, from)
+    const prevOtherProfileBackups = new Map<
+      string,
+      { hadDraft: boolean; prevDraft?: unknown; nextIds: string[] }
+    >()
     // Presets travel as one dictionary write, so carry every standby reference
     // inside it across the rename too. The renamed preset's own list may name
     // itself, and other presets may use it as a failover node.
     for (const [name, value] of Object.entries(next)) {
       const backupProfileIds = backupIdsAfterRename(value.backupProfileIds, from, to)
-      if (backupProfileIds !== undefined) next[name] = { ...value, backupProfileIds }
+      if (backupProfileIds !== undefined) {
+        if (name !== to) {
+          prevOtherProfileBackups.set(name, {
+            hadDraft: profileDraft[name] !== undefined,
+            prevDraft: profileDraft[name],
+            nextIds: backupProfileIds,
+          })
+        }
+        next[name] = { ...value, backupProfileIds }
+      }
     }
     const full: Record<string, ProfileValue> = {}
     for (const [presetName, value] of Object.entries(next)) full[presetName] = profileView(value)
@@ -3177,6 +3195,7 @@ function renderPage(ctx: any): unknown {
     // refused as "preset missing" — a rename that broke search.
     const searchBound = globalSearchProfileId === from
     const prevFromDraft = profileDraft[from]
+    const prevToDraft = profileDraft[to]
     const prevSearchProfileDraft = globalDraft.searchProxyProfileId
     const prevDefaultBackupsDraft = defaultDraft.backupProfileIds
     const prevRouteDrafts = new Map<string, { profileId?: string; backupProfileIds?: string[] }>()
@@ -3187,13 +3206,14 @@ function renderPage(ctx: any): unknown {
       })
     }
     setProfileDraft((current: any) => {
-      const nextDraft: any = {}
-      for (const [name, value] of Object.entries(current)) {
-        if (name === from) continue
-        const backupProfileIds = backupIdsAfterRename((value as any)?.backupProfileIds, from, to)
-        nextDraft[name] = backupProfileIds === undefined
-          ? value
-          : { ...(value as any), backupProfileIds }
+      const nextDraft = { ...current }
+      // Leave a null tombstone when `from` still exists in `storedProfiles`, so
+      // an immediately following preset operation cannot resurrect `from` before
+      // the store republishes.
+      if (storedProfiles[from] !== undefined) nextDraft[from] = null
+      else delete nextDraft[from]
+      for (const [name, change] of prevOtherProfileBackups) {
+        nextDraft[name] = { ...(nextDraft[name] ?? {}), backupProfileIds: change.nextIds }
       }
       nextDraft[to] = renamedEntry
       return nextDraft
@@ -3232,8 +3252,20 @@ function renderPage(ctx: any): unknown {
       () => {
         setProfileDraft((current: any) => {
           const nextDraft = { ...current }
-          if (nextDraft[to] === renamedEntry) delete nextDraft[to]
-          if (prevFromDraft !== undefined && nextDraft[from] === undefined) nextDraft[from] = prevFromDraft
+          if (nextDraft[to] === renamedEntry) {
+            if (prevToDraft === undefined) delete nextDraft[to]
+            else nextDraft[to] = prevToDraft
+          }
+          if (prevFromDraft === undefined) {
+            if (nextDraft[from] === null) delete nextDraft[from]
+          } else if (nextDraft[from] === undefined || nextDraft[from] === null) {
+            nextDraft[from] = prevFromDraft
+          }
+          for (const [name, change] of prevOtherProfileBackups) {
+            if (nextDraft[name]?.backupProfileIds !== change.nextIds) continue
+            if (!change.hadDraft) delete nextDraft[name]
+            else nextDraft[name] = change.prevDraft
+          }
           return nextDraft
         })
         if (prevRouteDrafts.size > 0) {
@@ -3320,20 +3352,29 @@ function renderPage(ctx: any): unknown {
     const prevRouteBackupsDraft = new Map<string, string[] | undefined>()
     for (const id of refs.routes) prevRouteBackupsDraft.set(id, draft[id]?.backupProfileIds)
     delete next[name]
+    const prevOtherProfileBackups = new Map<
+      string,
+      { hadDraft: boolean; prevDraft?: unknown; nextIds: string[] }
+    >()
     // Presets travel as one dictionary write: remove the deleted name from every
     // other preset's standby list in the same write.
     for (const [presetName, value] of Object.entries(next)) {
       const backupProfileIds = backupIdsAfterDelete(value.backupProfileIds, name)
-      if (backupProfileIds !== undefined) next[presetName] = { ...value, backupProfileIds }
+      if (backupProfileIds !== undefined) {
+        prevOtherProfileBackups.set(presetName, {
+          hadDraft: profileDraft[presetName] !== undefined,
+          prevDraft: profileDraft[presetName],
+          nextIds: backupProfileIds,
+        })
+        next[presetName] = { ...value, backupProfileIds }
+      }
     }
     setProfileDraft((current: any) => {
-      const nextDraft: any = {}
-      for (const [presetName, value] of Object.entries(current)) {
-        if (presetName === name) continue
-        const backupProfileIds = backupIdsAfterDelete((value as any)?.backupProfileIds, name)
-        nextDraft[presetName] = backupProfileIds === undefined
-          ? value
-          : { ...(value as any), backupProfileIds }
+      const nextDraft = { ...current }
+      if (storedProfiles[name] !== undefined) nextDraft[name] = null
+      else delete nextDraft[name]
+      for (const [presetName, change] of prevOtherProfileBackups) {
+        nextDraft[presetName] = { ...(nextDraft[presetName] ?? {}), backupProfileIds: change.nextIds }
       }
       return nextDraft
     })
@@ -3373,11 +3414,20 @@ function renderPage(ctx: any): unknown {
       ],
       `${t.profileNameLabel} ${name}`,
       () => {
-        if (prevDeletedDraft !== undefined) {
-          setProfileDraft((current: any) =>
-            current[name] === undefined ? { ...current, [name]: prevDeletedDraft } : current,
-          )
-        }
+        setProfileDraft((current: any) => {
+          const nextDraft = { ...current }
+          if (prevDeletedDraft === undefined) {
+            if (nextDraft[name] === null) delete nextDraft[name]
+          } else if (nextDraft[name] === undefined || nextDraft[name] === null) {
+            nextDraft[name] = prevDeletedDraft
+          }
+          for (const [presetName, change] of prevOtherProfileBackups) {
+            if (nextDraft[presetName]?.backupProfileIds !== change.nextIds) continue
+            if (!change.hadDraft) delete nextDraft[presetName]
+            else nextDraft[presetName] = change.prevDraft
+          }
+          return nextDraft
+        })
         if (routeBackups.size > 0) {
           setDraft((current: any) => {
             const nextDraft = { ...current }
