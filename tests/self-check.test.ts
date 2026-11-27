@@ -1292,3 +1292,70 @@ test('an in-flight check from a replaced route cannot populate the new route cac
   }
 })
 
+test('temporary self-check closes standby dispatchers built for failover routes', async () => {
+  const proxy = await startEchoProxy()
+  const originalClose = ProxyAgent.prototype.close
+  const closedAgents = new Set<unknown>()
+  ;(ProxyAgent.prototype as any).close = function (...args: unknown[]) {
+    if (this instanceof ProxyAgent) closedAgents.add(this)
+    return originalClose.apply(this, args as [])
+  }
+  try {
+    const { routes } = mountHost({
+      providers: {
+        get: () => ({
+          p: {
+            enabled: false,
+            protocol: 'http',
+            host: '127.0.0.1',
+            port: proxy.port,
+            enableProxyFailover: true,
+            backupProfileIds: ['standby'],
+          },
+        }),
+      },
+      proxyProfiles: {
+        get: () => ({
+          standby: { protocol: 'http', host: '127.0.0.1', port: proxy.port },
+        }),
+      },
+      testUrl: 'http://echo.invalid/ip',
+    })
+    const res = await selfCheck(routes, { provider: 'p' })
+    assert.equal(res.body.ok, true)
+    assert.equal(closedAgents.size, 2, 'both temporary primary and standby dispatchers must be closed')
+  } finally {
+    ;(ProxyAgent.prototype as any).close = originalClose
+    await proxy.close()
+  }
+})
+
+test('the cooldown key covers proxyTls and proxyTlsRejectUnauthorized', async () => {
+  const { routes } = mountHost({
+    providers: {
+      get: () => currentProviders,
+    },
+    testUrl: 'http://echo.invalid/ip',
+  })
+  const currentProviders: any = {
+    p: {
+      enabled: false,
+      protocol: 'socks5',
+      host: '127.0.0.1',
+      port: 1,
+      proxyTls: false,
+      proxyTlsRejectUnauthorized: true,
+    },
+  }
+  const first = await selfCheck(routes, { provider: 'p' })
+  assert.equal(first.body.cached, undefined)
+
+  currentProviders.p.proxyTls = true
+  const second = await selfCheck(routes, { provider: 'p' })
+  assert.notEqual(second.body.cached, true, 'toggling proxyTls must bypass the old cooldown cache')
+
+  currentProviders.p.proxyTlsRejectUnauthorized = false
+  const third = await selfCheck(routes, { provider: 'p' })
+  assert.notEqual(third.body.cached, true, 'toggling proxyTlsRejectUnauthorized must bypass the old cooldown cache')
+})
+

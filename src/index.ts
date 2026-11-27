@@ -248,6 +248,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
    * the same rebuild that replaces the routes.
    */
   let liveCheckIdentities = new Map<string, string>()
+  let liveBypassAll = false
   let problems = new Map<string, string>()
   let closed = false
   /**
@@ -1006,6 +1007,8 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       endpoint.port ?? 0,
       endpoint.username ?? '',
       endpoint.password ?? '',
+      endpoint.proxyTls === true,
+      endpoint.proxyTlsRejectUnauthorized !== false,
       raw.testTarget ?? '',
       raw.onlyHosts ?? '',
       raw.bypassHosts ?? '',
@@ -1069,7 +1072,11 @@ export function apply(ctx: any, config?: ProxyConfig): void {
               ),
               buildOptions.localDirect,
             )
-      if (expectedIdentity === undefined || liveCheckIdentities.get(provider) !== expectedIdentity) {
+      if (
+        expectedIdentity === undefined ||
+        liveCheckIdentities.get(provider) !== expectedIdentity ||
+        liveBypassAll !== buildOptions.bypassAll
+      ) {
         route = undefined
       }
     }
@@ -1126,7 +1133,12 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     } finally {
       // A dispatcher built for one check must not outlive it: the table owns the
       // long-lived ones, and this one was never in the table to begin with.
-      if (temporary) await route.dispatcher.close().catch(() => undefined)
+      if (temporary) {
+        await route.dispatcher.close().catch(() => undefined)
+        for (const standby of route.standbyDispatchers ?? []) {
+          await standby.dispatcher.close().catch(() => undefined)
+        }
+      }
     }
   }
 
@@ -1380,6 +1392,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       routeStates.set(provider, { fingerprint, enabled: raw?.enabled === true, token })
     }
     liveCheckIdentities = identities
+    liveBypassAll = bypassAll
 
     // The dedicated search endpoint (N24) is a route like any other, but it is
     // NOT in the provider dictionary: it is derived from one preset. It is built
