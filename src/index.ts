@@ -16,7 +16,7 @@ export interface HeartbeatState {
 
 import { fetch as undiciFetch } from 'undici'
 
-import { acquireFetchRouter, type DispatcherLike } from './fetch-router.js'
+import { acquireFetchRouter, causesOf, type DispatcherLike } from './fetch-router.js'
 import {
   buildRouteEntry,
   closeTable,
@@ -693,31 +693,6 @@ export function apply(ctx: any, config?: ProxyConfig): void {
    * keep the string exactly as the table recorded it.
    */
   const bareMessage = (message: string): string => message.replace(/^dsh-provider-proxy:\s*/, '')
-
-  /**
-   * Every error reachable from one throw: the value itself, its `cause` chain,
-   * and any `AggregateError.errors` on the way.
-   *
-   * `fetch` wraps a connection failure as `TypeError: fetch failed` and hides
-   * the real `ECONNREFUSED` in `cause`, so a classifier that only reads the top
-   * value cannot tell "the proxy is down" from "the target refused".
-   */
-  const causesOf = (error: unknown): unknown[] => {
-    const out: unknown[] = []
-    const seen = new Set<unknown>()
-    const queue: unknown[] = [error]
-    while (queue.length > 0) {
-      const node = queue.shift()
-      if (node === null || typeof node !== 'object' || seen.has(node)) continue
-      seen.add(node)
-      out.push(node)
-      const cause = (node as { cause?: unknown }).cause
-      if (cause !== undefined && cause !== null) queue.push(cause)
-      const errors = (node as { errors?: unknown }).errors
-      if (Array.isArray(errors)) queue.push(...errors)
-    }
-    return out
-  }
 
   /**
    * Classify a self-check failure so the report points at the hop that actually

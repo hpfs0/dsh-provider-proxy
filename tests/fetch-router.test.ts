@@ -578,3 +578,71 @@ test('aborting a 502 retry backoff with an ETIMEDOUT reason does not fail over t
     await standby.close()
   }
 })
+
+test('globalThis.Request input is normalized for npm undici and routed through proxy (GET retry + POST body)', async () => {
+  const seen: Array<{ method?: string; url?: string; header?: string | string[]; body: string }> = []
+  let getHits = 0
+  const proxy = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8')
+      seen.push({
+        method: req.method,
+        url: req.url,
+        header: req.headers['x-req-header'],
+        body,
+      })
+      if (req.method === 'GET') {
+        getHits += 1
+        if (getHits === 1) {
+          res.writeHead(502, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: 'flaky' }))
+          return
+        }
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ via: 'proxy', method: req.method, body }))
+    })
+  })
+  await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', () => resolve()))
+  const { port } = proxy.address() as { port: number }
+  const router = acquireFetchRouter()
+  const agent = new ProxyAgent({ uri: `http://127.0.0.1:${port}` })
+  try {
+    const getRes = (await router.run(
+      { dispatcher: agent, retryAttempts: 1, retryBackoffBaseMs: 1 },
+      () =>
+        fetch(
+          new Request('http://req-get.invalid/v1/models', {
+            method: 'GET',
+            headers: { 'x-req-header': 'get-val' },
+          }),
+        ),
+    )) as Response
+    assert.equal(getRes.status, 200)
+    assert.equal(getHits, 2, 'GET Request retried after 502')
+
+    const postRes = (await router.run(
+      { dispatcher: agent, retryAttempts: 1, retryBackoffBaseMs: 1 },
+      () =>
+        fetch(
+          new Request('http://req-post.invalid/v1/chat', {
+            method: 'POST',
+            headers: { 'x-req-header': 'post-val' },
+            body: 'hello-request-body',
+          }),
+        ),
+    )) as Response
+    assert.equal(postRes.status, 200)
+    const postJson = await postRes.json()
+    assert.equal(postJson.body, 'hello-request-body')
+    assert.equal(seen.length, 3)
+    assert.equal(seen[0].header, 'get-val')
+    assert.equal(seen[2].header, 'post-val')
+  } finally {
+    await agent.close()
+    router.release()
+    await new Promise<void>(resolve => proxy.close(() => resolve()))
+  }
+})

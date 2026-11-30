@@ -35,7 +35,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { fetch as undiciFetch } from 'undici'
+import { Request as UndiciRequest, fetch as undiciFetch } from 'undici'
 
 /** Undici dispatcher, kept structurally typed so this file needs no undici types. */
 export interface DispatcherLike {
@@ -62,6 +62,30 @@ export interface TrafficContext {
 export const kNativeFetch = Symbol.for('dsh-provider-proxy.native-fetch')
 
 /**
+ * Collect every error object reachable through `.cause` and `AggregateError.errors`.
+ *
+ * `fetch` wraps transport failures in `TypeError: fetch failed` while hiding
+ * the real socket code or HTTP 407 message down the chain, so both failover
+ * detection and self-check/lastUse diagnostics walk the same graph.
+ */
+export function causesOf(error: unknown): unknown[] {
+  const out: unknown[] = []
+  const seen = new Set<unknown>()
+  const queue: unknown[] = [error]
+  while (queue.length > 0) {
+    const node = queue.shift()
+    if (node === null || typeof node !== 'object' || seen.has(node)) continue
+    seen.add(node)
+    out.push(node)
+    const cause = (node as { cause?: unknown }).cause
+    if (cause !== undefined && cause !== null) queue.push(cause)
+    const errors = (node as { errors?: unknown }).errors
+    if (Array.isArray(errors)) queue.push(...errors)
+  }
+  return out
+}
+
+/**
  * Whether a failed request may be re-sent directly.
  *
  * ONLY a failure that provably happened BEFORE the request could reach the
@@ -82,19 +106,7 @@ export const kNativeFetch = Symbol.for('dsh-provider-proxy.native-fetch')
  */
 export function isNetworkFailoverError(error: unknown): boolean {
   if (error === null || typeof error !== 'object') return false
-  const chain: unknown[] = []
-  const seen = new Set<unknown>()
-  const queue: unknown[] = [error]
-  while (queue.length > 0) {
-    const node = queue.shift()
-    if (node === null || typeof node !== 'object' || seen.has(node)) continue
-    seen.add(node)
-    chain.push(node)
-    const cause = (node as { cause?: unknown }).cause
-    if (cause !== undefined && cause !== null) queue.push(cause)
-    const errors = (node as { errors?: unknown }).errors
-    if (Array.isArray(errors)) queue.push(...errors)
-  }
+  const chain = causesOf(error)
   const codes = chain
     .map(n => (n as { code?: unknown }).code)
     .filter((c): c is string => typeof c === 'string')
@@ -335,6 +347,50 @@ function requestHost(input: unknown): string | undefined {
   return undefined
 }
 
+/**
+ * Normalize a foreign `Request` (such as Node's built-in `globalThis.Request`)
+ * into a URL string + plain init object for npm `undici`'s `fetch`.
+ *
+ * Node's `globalThis.Request` belongs to Node's internal undici realm; handing
+ * it directly to npm `undici.fetch` fails its internal brand check and falls
+ * back to `String(input)` ("Failed to parse URL from [object Request]").
+ */
+function normalizeUndiciCall(
+  input: Parameters<typeof globalThis.fetch>[0],
+  init: Parameters<typeof globalThis.fetch>[1],
+): { target: Parameters<typeof globalThis.fetch>[0]; init: Record<string, unknown> | undefined } {
+  const rawInit = init as Record<string, unknown> | undefined
+  if (
+    input === null ||
+    typeof input !== 'object' ||
+    input instanceof URL ||
+    input instanceof UndiciRequest ||
+    typeof (input as { url?: unknown }).url !== 'string'
+  ) {
+    return { target: input, init: rawInit }
+  }
+  const req = input as Request
+  const merged: Record<string, unknown> = { ...(rawInit ?? {}) }
+  if (merged.method === undefined && typeof req.method === 'string') merged.method = req.method
+  if (merged.headers === undefined && req.headers !== undefined) {
+    const entries = (req.headers as unknown as { entries?: () => Iterable<[string, string]> }).entries
+    merged.headers = typeof entries === 'function' ? Array.from(entries.call(req.headers)) : req.headers
+  }
+  if (merged.signal === undefined && req.signal !== undefined) merged.signal = req.signal
+  if (merged.redirect === undefined && req.redirect !== undefined) merged.redirect = req.redirect
+  if (merged.referrer === undefined && typeof req.referrer === 'string' && req.referrer.length > 0) {
+    merged.referrer = req.referrer
+  }
+  if (merged.referrerPolicy === undefined && typeof req.referrerPolicy === 'string' && req.referrerPolicy.length > 0) {
+    merged.referrerPolicy = req.referrerPolicy
+  }
+  if (!('body' in merged) && req.body !== null && req.body !== undefined) {
+    merged.body = req.body
+    if (merged.duplex === undefined) merged.duplex = 'half'
+  }
+  return { target: req.url, init: merged }
+}
+
 function installSharedRouter(): RouterState {
   const current = (globalThis as Record<symbol, RouterState | undefined>)[STATE_KEY]
   if (current !== undefined) {
@@ -446,6 +502,7 @@ function installSharedRouter(): RouterState {
     const maxRetries = Math.max(0, Math.min(3, active.retryAttempts ?? 0))
     const baseBackoffMs = active.retryBackoffBaseMs ?? 200
     const signal = requestSignal(input, init)
+    const undiciCall = normalizeUndiciCall(input, init)
     let totalRetries = 0
 
     const execute = async (): Promise<any> => {
@@ -455,8 +512,8 @@ function installSharedRouter(): RouterState {
         while (true) {
           let retry5xxDelay: number | undefined
           try {
-            const response = await undiciFetch(input as never, {
-              ...(init as Record<string, unknown> | undefined),
+            const response = await undiciFetch(undiciCall.target as never, {
+              ...(undiciCall.init ?? {}),
               dispatcher: candidate.dispatcher as never,
             } as never)
 
