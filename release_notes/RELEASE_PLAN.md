@@ -30,7 +30,8 @@
 | **v1.3.0** | Backup & Observability | P3-c、P3-e、P3-f、P3-g、P3-h、P3-i、P3-l、P3-m、P3-o、P3-p（余下） | minor：备份文档 `version` 2 → 3 | 2026-12-09 | **2026-12-11（五）** |
 | v1.3.1 | 观察期补丁 | 前三版现场反馈 | patch | 2026-12-16 | 2026-12-18（五，备用） |
 | **v1.4.0** | High Availability & Failover | N26、N29、Schema v4、Failover 继承与 UI 修复 | minor：备份 v4 + HA 行为变化 | 见发布说明 | 见发布说明 |
-| **v1.4.1** | Audit & Security Fixes | #1、审查 7 项、#2 peer 范围 | patch：5xx 重试仅限幂等 | 见发布说明 | 2026-11-27（待发布） |
+| **v1.4.1** | Audit & Security Fixes | #1、审查 7 项、#2 peer 范围 | patch：5xx 重试仅限幂等 | 见发布说明 | 2026-11-27（已发布） |
+| **v1.4.2** | Stability Fixes & Maintainability Refactor | 跨 realm Request、重试/流/心跳/搜索/UI 缺陷修复与模块化重构 | patch：Schema v4 不变 | 见发布说明 | 2026-11-30（待发布） |
 
 版本号理由：
 
@@ -120,7 +121,7 @@
 - **发布门禁**：推送分支让远端 CI 通过；完成桌面版与 `dsh web` 双环境手工冒烟。
 - **迁移提示**：v4 备份会被 1.3.x 及更早版本拒绝；降级前先导出旧版兼容备份。
 
-## 4.2 v1.4.1 — Audit & Security Fixes（补丁，准备中）
+## 4.2 v1.4.1 — Audit & Security Fixes（已发布）
 
 基于 `v1.4.0` 与 #1 / #5 修复，范围、行为变化与验证结果见 [RELEASE_NOTES_141.md](RELEASE_NOTES_141.md)。
 
@@ -128,6 +129,14 @@
 - **冻结门禁**：`npm run verify` 562 用例全绿；`npm audit --omit=dev --audit-level=high` 无漏洞；`npm pack --dry-run` 9 个文件。
 - **发布提示**：npm 1.4.0 未发布，1.4.1 是 1.3.0 之后第一个 npm 版本；从 `main` 发布。
 - **行为变化**：502/503/504 重试仅限幂等请求。
+
+## 4.3 v1.4.2 — Stability Fixes & Maintainability Refactor（补丁，准备中）
+
+基于 `v1.4.1` 的稳定性缺陷修复与代码结构优化，详细范围与验收结果见 [RELEASE_NOTES_142.md](RELEASE_NOTES_142.md)。
+
+- **范围**：跨 realm `Request` 转发/重试、5xx 退避中断/流租约释放/非 Error 状态码、心跳与自检隔离/TLS 缓存键/关闭临时备用 dispatcher、搜索预设切换清冷却/直连结算、UI 草稿墓碑/并发回滚/零值与重置状态/预设密码显隐，以及 `schema-defaults.ts` / `client-helpers.ts` / 公共 UI 辅助抽离。
+- **冻结门禁**：`npm run verify` 582 用例全绿；`npm audit --omit=dev --audit-level=high` 0 漏洞；`npm pack --dry-run` 9 个文件。
+- **发布提示**：沿用 Schema v4，兼容 v1.4.0 / v1.4.1 平滑升级；从 `main` 发布。
 
 ---
 

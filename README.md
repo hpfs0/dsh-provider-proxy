@@ -2,7 +2,9 @@
 
 给 **DeepSeek Harness**（`0.2.0-rc.1` 及以上）用的插件：在 **设置** 里为**每个 provider 单独配置**「这个 provider 要不要走代理」，填写代理类型 + IP/端口。只有被你打开开关的 provider 走代理，其余 provider 和 DSH 的其它流量保持原来的直连路径。
 
-**v1.4.1 (Audit & Security Fixes)** 是 v1.4.0 的补丁：修复访问器 `fetch` 宿主的插件激活失败（#1）、7 项 HA / 重试 / 搜索 / UI 审查缺陷，并把 Cordis peer 范围放宽到 DSH `0.2.3-alpha.2` 使用的 `4.2.0-alpha.1`（#2）。npm 上没有发布过 1.4.0，npm 用户会从 1.3.0 直接升级到 1.4.1。
+**v1.4.2 (Stability Fixes & Maintainability Refactor)** 是 v1.4.1 的稳定性与可维护性补丁：修复跨 realm `Request` 转发与重试、5xx 退避中断及流同步抛错泄漏、心跳/自检隔离、搜索直连结算与冷却清理、UI 表单零值（含 `retryBackoffBaseMs: 0`）/统计重置/并发回滚/预设密码明文切换等问题，并抽离共享默认值与前端纯函数/公共视图模块。
+
+**v1.4.1 (Audit & Security Fixes)** 是 v1.4.0 的补丁：修复访问器 `fetch` 宿主的插件激活失败（#1）、7 项 HA / 重试 / 搜索 / UI 审查缺陷，并把 Cordis peer 范围放宽到 DSH `0.2.3-alpha.2` 使用的 `4.2.0-alpha.1`（#2）。npm 上没有发布过 1.4.0，npm 用户会从 1.3.0 直接升级到 1.4.1+。
 
 **v1.4.0 (High Availability & Failover)** 带来生产级高可用容灾与重试：
 - **主备代理多节点故障自动切换 (N26 Active-Standby Failover)**：默认代理、命名预设及自定义端点支持指定最多 3 个备用预设节点。绑定默认代理或预设的卡片会自动继承其 Failover 开关与备用链；主节点在连接建立阶段宕机时自动按序切换至备用节点（零请求重复、安全 fail-closed）。界面展示实际生效的备用链、缺失/不可用警告与上次接管节点，仪表盘同步汇总接管数量；主节点恢复并冷却后自动切回（Failback）。
