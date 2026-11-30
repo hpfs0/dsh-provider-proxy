@@ -63,13 +63,36 @@ import {
 import {
   DEFAULT_TEST_URL,
   PROTOCOLS,
-  type DefaultProxyValue as ProfileValue,
-  type Protocol,
-  type ProviderProxyRouteValue as RouteValue,
 } from './schema-defaults.js'
-
-/** The provider rows we know about, and which of them are actually live. */
-type ProviderRow = { id: string; name: string; live: boolean }
+import {
+  CATALOG_PATH,
+  RESERVED_PROVIDER_IDS,
+  TEST_PATH,
+  fetchCatalog,
+  isPristineDefaultRoute,
+  knownProviders,
+  latencyColor,
+  overlayDrafts,
+  profileView,
+  readViewPrefs,
+  redactSensitiveText,
+  relativeTime,
+  secretsFromOps,
+  splitProxyUrl,
+  targetSourceSuffix,
+  testResultFrom,
+  testUrlHint,
+  view,
+  writeViewPrefs,
+  type Catalog,
+  type DetectedProxy,
+  type HeartbeatState,
+  type LastUse,
+  type ProfileValue,
+  type ProviderRow,
+  type RouteValue,
+  type SearchTraffic,
+} from './client-helpers.js'
 
 /**
  * React, resolved from the client module table.
@@ -222,115 +245,6 @@ async function writeConfig(ctx: any, ops: readonly unknown[]): Promise<void> {
 }
 
 /**
- * The provider rows, read from the Host.
- *
- * This release exposes no client-facing LLM service, so the page cannot ask for
- * the directory itself. The Host serves it at this same-origin endpoint, where
- * `ctx.llm.listProviders()` / `listConfigurableProviders()` actually live. The
- * list is therefore automatic — the user never types a route id.
- *
- * Only ACTIVE routes are shown. A provider this deployment merely *offers* —
- * declared but not registered, so nothing would ever be sent through it — is
- * not the user's business on this page, and listing it only invites them to
- * configure a proxy for a route that cannot be selected. A provider that is
- * already configured is kept regardless, so a saved setting never silently
- * disappears from view.
- */
-/**
- * The provider rows, read from the Host AND the saved configuration.
- *
- * The Host catalogue is authoritative: a provider that the Host no longer
- * registers — whether or not the user deleted its plugin — is not a provider the
- * user can select, so it is not a card. With `allowSavedOrphans` the saved config
- * may keep a ghost row (name cached, live:false) for a provider that the Host
- * still knows but no longer offers live; a provider the Host does not know at ALL
- * is dropped entirely. When the catalogue fails the saved config is kept as the
- * fallback so the page never degrades to an empty list.
- */
-function knownProviders(
-  configured: Record<string, RouteValue>,
-  published: ProviderRow[],
-  allowSavedOrphans = false,
-): ProviderRow[] {
-  const rows = new Map<string, ProviderRow>()
-  const byId = new Map<string, ProviderRow>()
-  for (const row of published) {
-    byId.set(row.id, row)
-    if (row.live) rows.set(row.id, row)
-  }
-  for (const id of Object.keys(configured)) {
-    if (rows.has(id)) continue
-    // A saved route must stay visible, but switching the proxy ON does not make
-    // its provider live. `live` comes from the Host catalogue exclusively; using
-    // `route.enabled` here made a card flip between "offline" and "proxied" as
-    // the user toggled the switch, while no provider became available at all.
-    //
-    // A provider the Host does not know at ALL — typically a plugin the user
-    // deleted — is not rendered, even if it has a saved route: there is no
-    // provider to proxy to. Only a saved route whose provider the Host still
-    // knows, but ships disabled, keeps a card (with `allowSavedOrphans`).
-    const known = byId.get(id)
-    if (known === undefined && !allowSavedOrphans) continue
-    rows.set(id, { id, name: known?.name ?? id, live: known?.live === true })
-  }
-  return [...rows.values()].sort(byName)
-}
-
-/**
- * The reserved web-search route rides in the same dictionary. Its Host entry
- * only exists when the web service does, so the prune must never touch it.
- */
-const RESERVED_PROVIDER_IDS = new Set(['web-search'])
-
-/**
- * A saved route entry this page has never actually shaped.
- *
- * "Pristine" means: only the two keys the defaults flow writes — `useDefault`
- * and `enabled` — and the route is not enabled. Anything else (a host, a
- * protocol, a `testTarget`, a credential, `enabled: true`) means the user
- * touched it, so a vanished provider gets a flag row, never a deletion.
- */
-function isPristineDefaultRoute(value: unknown): boolean {
-  if (value === null || typeof value !== 'object') return false
-  const keys = Object.keys(value)
-  if (keys.length === 0) return false
-  if (!keys.every(key => key === 'enabled' || key === 'useDefault')) return false
-  return (value as { enabled?: unknown }).enabled !== true
-}
-
-/**
- * Overlay per-entry drafts onto a stored dictionary, ONE FIELD AT A TIME.
- *
- * A draft entry holds only the fields the user touched in this page session
- * (`edit()` writes exactly one key), while the stored entry holds all of them.
- * A dictionary-level spread (`{ ...stored, ...draft }`) therefore replaces the
- * whole entry with that fragment: every untouched field — host, port,
- * credentials, target-host rules — silently disappears from anything built on
- * the merge. That is how "export a backup after editing one field" used to
- * write an endpoint-less route, and how adding one preset could wipe the
- * credentials of another.
- *
- * Merging per entry keeps the stored fields and lets a draft win only for the
- * keys it actually carries. A draft with no stored counterpart is a value added
- * in this session (a preset the user just created), so it is kept as-is.
- */
-function overlayDrafts<T extends object>(
-  stored: Readonly<Record<string, T | undefined>> | undefined,
-  drafts: Readonly<Record<string, Partial<T> | null | undefined>> | undefined,
-): Record<string, T> {
-  const merged: Record<string, T> = {}
-  for (const [id, value] of Object.entries(stored ?? {})) {
-    if (value === undefined || drafts?.[id] === null) continue
-    merged[id] = { ...value, ...(drafts?.[id] ?? {}) }
-  }
-  for (const [id, value] of Object.entries(drafts ?? {})) {
-    if (value === undefined || value === null || merged[id] !== undefined) continue
-    merged[id] = { ...value } as T
-  }
-  return merged
-}
-
-/**
  * How many consecutive successful catalogue reads may miss an id before its entry is dropped.
  *
  * TWO, not one: a catalogue can be momentarily incomplete without being an
@@ -407,414 +321,12 @@ function maybePruneOrphans(opts: {
 }
 
 /**
- * Where the Host publishes the live provider catalogue.
- */
-const CATALOG_PATH = '/dsh-provider-proxy/providers'
-
-/** Where the Host runs a per-provider connection self-check. */
-const TEST_PATH = '/dsh-provider-proxy/test'
-
-/**
- * Latency bands for the self-check result, in milliseconds.
- *
- * The colour is decoration, never information: the numeric value is always
- * printed, so an unknown theme token (which resolves to `unset`) costs colour,
- * never the reading. The `var(..., fallback)` form keeps the colours visible even
- * if the theme renames the token.
- */
-const LATENCY_FAST_MS = 500
-const LATENCY_SLOW_MS = 1500
-const MAX_TEST_URLS = 5
-
-function latencyColor(ms: unknown): string {
-  if (typeof ms !== 'number' || !Number.isFinite(ms)) return 'var(--dsw-alias-label-secondary)'
-  if (ms <= LATENCY_FAST_MS) return 'var(--dsw-alias-state-success-primary, #2ea043)'
-  if (ms <= LATENCY_SLOW_MS) return 'var(--dsw-alias-state-warn-primary, #d29922)'
-  return 'var(--dsw-alias-state-error-primary, #f85149)'
-}
-
-/** Normalize the Host's self-check payload into the shape the card renders. */
-function testResultFrom(body: any, strings: Record<string, string>): Record<string, unknown> {
-  const ok = body?.ok === true
-  return {
-    pending: false,
-    ok,
-    at: Date.now(),
-    ms: typeof body?.ms === 'number' && Number.isFinite(body.ms) ? body.ms : undefined,
-    ip: typeof body?.exitIp === 'string' && body.exitIp.length > 0 ? body.exitIp : undefined,
-    status:
-      typeof body?.status === 'number' && Number.isInteger(body.status) ? body.status : undefined,
-    target: typeof body?.target === 'string' && body.target.length > 0 ? body.target : undefined,
-    targetSource:
-      body?.targetSource === 'route' || body?.targetSource === 'upstream'
-        ? body.targetSource
-        : body?.targetSource === 'testUrl'
-          ? 'testUrl'
-          : undefined,
-    cached: body?.cached === true,
-    // The Host probes a target the way routing would: a loopback/private upstream
-    // (or a bypassHosts match) is reached DIRECT, not through the proxy. The card
-    // says so, so a green check is not read as "the proxy works".
-    direct: body?.viaProxy === false,
-    error: ok
-      ? undefined
-      : typeof body?.error === 'string' && body.error.length > 0
-        ? body.error
-        : strings.testFailed,
-  }
-}
-
-/** Split `testUrl` the same way the Host does: commas or whitespace. */
-function splitTestUrls(raw: string): string[] {
-  return raw
-    .split(/[,\s]+/)
-    .map(entry => entry.trim())
-    .filter(entry => entry.length > 0)
-}
-
-/**
- * Hint-only validation for `testUrl`.
- *
- * The Host does not refuse malformed candidates; it simply fails that check.
- * The page therefore warns without blocking the write, so a user can still save
- * a value the Host accepts (including an empty string, which means "use the
- * built-in default").
- */
-function testUrlHint(raw: string, t: Record<string, string>): string | undefined {
-  const entries = splitTestUrls(raw)
-  if (entries.length === 0) return t.testUrlEmptyHint
-  const invalid = entries.filter(entry => !isAbsoluteHttpUrl(entry))
-  if (invalid.length > 0) return t.testUrlInvalidHint
-  if (entries.length > MAX_TEST_URLS) return t.testUrlTooManyHint
-  return undefined
-}
-
-function isAbsoluteHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value)
-    return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname.length > 0
-  } catch {
-    return false
-  }
-}
-
-/**
- * Where the check's target came from, in the card's own words.
- *
- * The target is NOT always the top-level `testUrl`: a route's own
- * `testTarget` wins, then the provider's REAL upstream, and only a provider
- * that publishes none falls back to `testUrl`. Saying so is what explains why
- * editing `testUrl` changed one card and not another.
- */
-function targetSourceSuffix(
-  result: { targetSource?: unknown },
-  t: Record<string, string>,
-): string {
-  switch (result.targetSource) {
-    case 'route':
-      return t.targetSourceRoute
-    case 'upstream':
-      return t.targetSourceUpstream
-    case 'testUrl':
-      return t.targetSourceTestUrl
-    default:
-      return ''
-  }
-}
-
-/**
- * Remove values and URL credentials from text that will be shown to the user.
- *
- * Settings errors may quote the rejected value. A password field must never
- * echo that value, even inside an otherwise useful error message, so exact
- * known secrets are replaced before anything is rendered or written to the
- * diagnostics panel.
- */
-function redactSensitiveText(text: string, secrets: readonly unknown[] = []): string {
-  let safe = text
-  for (const secret of secrets) {
-    if (typeof secret !== 'string' || secret.length === 0) continue
-    safe = safe.split(secret).join('***')
-  }
-  // A URL in an error may carry userinfo and query/fragment values even when
-  // the individual secret is not known to this call.
-  safe = safe.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, '$1')
-  safe = safe.replace(/([?&#])[^\s"'<>]*/g, '$1')
-  return safe.length > 500 ? `${safe.slice(0, 500)}…` : safe
-}
-
-/** Values that may be echoed by a failed multi-field write. */
-function secretsFromOps(ops: readonly any[]): string[] {
-  const out: string[] = []
-  for (const op of ops) {
-    const field = op?.path?.[op.path.length - 1]
-    if (field === 'password' && typeof op?.value === 'string' && op.value.length > 0) {
-      out.push(op.value)
-    }
-  }
-  return out
-}
-
-/**
  * The setter the lazy catalogue initializer resolves through.
  *
  * It is republished after every render, so the newest one always wins, and a
  * promise that settles after an unmount writes to a harmless no-op.
  */
 let catalogueSetter: ((catalog: Catalog) => void) | undefined = () => {}
-
-/** How one provider's last proxied request ended, as the Host recorded it. */
-type LastUse = {
-  /** When the most recent proxied request BEGAN. */
-  startedAt?: number
-  /** When the last request that FINISHED ended; paired with `ok`/`code`. */
-  at?: number
-  ok?: boolean
-  code?: string
-  fallback?: boolean
-  failoverProfileId?: string
-  /** Retry attempts consumed by the request that produced this outcome (N29). */
-  retries?: number
-}
-
-type HeartbeatState = {
-  status: 'healthy' | 'unreachable'
-  lastCheckAt?: number
-  lastSuccessAt?: number
-  latencyMs?: number | null
-  error?: string
-  fails?: number
-}
-/**
- * Search-traffic classification published by the Host (N24).
- *
- * `plan` is the chain the NEXT search call would take; the counters describe
- * calls already made. Both are needed: the page must explain a broken binding
- * before any search runs, and must classify calls that never crossed a proxy.
- */
-type SearchTraffic = {
-  strategy?: string
-  profileId?: string
-  plan?: 'card' | 'dedicated' | 'direct' | 'blocked'
-  reason?: string
-  endpoint?: string
-  problem?: string
-  hits?: number
-  proxied?: number
-  direct?: number
-  failed?: number
-  lastAt?: number
-  ok?: boolean
-  code?: string
-}
-/** What the Host endpoint publishes: provider rows, hit counts, rejected routes. */
-type Catalog = {
-  rows: ProviderRow[]
-  /**
-   * Exactly what the Host published, before `knownProviders` merges saved
-   * routes in. N7 must compare against this set: comparing against `rows`
-   * would make every saved provider look published.
-   */
-  publishedRows: ProviderRow[]
-  hits: Record<string, number>
-  problems: Record<string, string>
-  lastUse: Record<string, LastUse>
-  heartbeat?: Record<string, HeartbeatState>
-  /** N24: the resolved search chain and its counters. */
-  search?: SearchTraffic
-  bypassAll?: boolean
-  /**
-   * The forward proxy the Host inherited from its environment, if any. The
-   * Host already dropped the credentials; `hadCredentials` says the variable
-   * carried some, so the page can ask the user to re-enter them.
-   */
-  environmentProxy?: DetectedProxy | null
-  /** Set when the FIRST read failed; a later successful poll clears it. */
-  error?: string
-  /**
-   * Published by the Host: whether it can read the llm registry at all. The page
-   * gates auto-pruning of vanished default routes on it — a composition with
-   * no llm service must never trigger the prune, even though the list is empty.
-   */
-  llmAvailable?: boolean
-}
-
-/** One proxy detected in the Host's environment (see `src/proxy-env.ts`). */
-type DetectedProxy = {
-  source: string
-  protocol: Protocol
-  host: string
-  port: number
-  hadCredentials: boolean
-}
-
-/**
- * A coarse "how long ago", for the last-use line.
- *
- * Deliberately coarse: the page only re-reads the catalogue every 10 s, so a
- * second-precision string would look stale on its own and mean nothing.
- */
-function relativeTime(at: number, t: Record<string, string>): string {
-  const seconds = Math.max(0, Math.round((Date.now() - at) / 1000))
-  if (seconds < 60) return t.justNow
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes}${t.minutesAgo}`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours}${t.hoursAgo}`
-  return `${Math.floor(hours / 24)}${t.daysAgo}`
-}
-
-/**
- * Read the Host's search-traffic classification (N24).
- *
- * Every field is optional and type-checked: a Host from an older build
- * publishes nothing here, and the page must keep working from the settings
- * snapshot alone.
- */
-function normalizeSearchTraffic(raw: unknown): SearchTraffic | undefined {
-  if (raw === null || raw === undefined || typeof raw !== 'object') return undefined
-  const value = raw as Record<string, unknown>
-  const out: SearchTraffic = {}
-  if (typeof value.strategy === 'string' && value.strategy.length > 0) out.strategy = value.strategy
-  if (typeof value.profileId === 'string' && value.profileId.length > 0) out.profileId = value.profileId
-  if (
-    value.plan === 'card' ||
-    value.plan === 'dedicated' ||
-    value.plan === 'direct' ||
-    value.plan === 'blocked'
-  ) {
-    out.plan = value.plan
-  }
-  if (typeof value.reason === 'string' && value.reason.length > 0) out.reason = value.reason
-  if (typeof value.endpoint === 'string' && value.endpoint.length > 0) out.endpoint = value.endpoint
-  if (typeof value.problem === 'string' && value.problem.length > 0) out.problem = value.problem
-  for (const key of ['hits', 'proxied', 'direct', 'failed'] as const) {
-    const count = value[key]
-    if (typeof count === 'number' && Number.isFinite(count) && count >= 0) out[key] = Math.floor(count)
-  }
-  if (typeof value.lastAt === 'number' && Number.isFinite(value.lastAt)) out.lastAt = value.lastAt
-  if (typeof value.ok === 'boolean') out.ok = value.ok
-  if (typeof value.code === 'string' && value.code.length > 0) out.code = value.code
-  return out
-}
-
-/** Read the Host's provider catalogue. Same-origin, so no token is needed. */
-async function fetchCatalog(): Promise<Catalog> {
-  const response = await globalThis.fetch(CATALOG_PATH, { headers: { accept: 'application/json' } })
-  if (!response.ok) throw new Error(`Host answered ${response.status}`)
-  const body = await response.json()
-  const list = Array.isArray(body?.providers) ? body.providers : []
-  const rows = list
-    .filter((row: any) => typeof row?.id === 'string' && row.id.length > 0)
-    .map((row: any) => ({
-      id: row.id,
-      name: typeof row.name === 'string' && row.name.length > 0 ? row.name : row.id,
-      live: row.live === true,
-    }))
-  // The Host counts requests it routed through each provider's proxy. Anything
-  // malformed is dropped rather than rendered, so a bad payload cannot put a
-  // non-numeric string on the page.
-  const hits: Record<string, number> = {}
-  const published = body?.hits
-  if (published !== null && typeof published === 'object') {
-    for (const [id, count] of Object.entries(published)) {
-      if (typeof count === 'number' && Number.isFinite(count)) hits[id] = count
-    }
-  }
-  // A route the Host REFUSED (a bad port, half-filled credentials) is absent from
-  // the provider list entirely, so this map is the only place that says why it is
-  // missing. The Host already stripped the log prefix from it.
-  const problems: Record<string, string> = {}
-  const rejected = body?.problems
-  if (rejected !== null && typeof rejected === 'object') {
-    for (const [id, message] of Object.entries(rejected)) {
-      if (typeof message === 'string' && message.length > 0) problems[id] = message
-    }
-  }
-  // The last-use record: when each provider's most recent proxied request
-  // began, and — separately — how the last request that FINISHED ended. Anything
-  // malformed is dropped rather than rendered, so a bad payload cannot put a
-  // non-numeric timestamp on the page. An entry carrying only `startedAt` is
-  // kept: it is a request still in flight, and the page says when it was started.
-  const lastUse: Record<string, LastUse> = {}
-  const publishedLastUse = body?.lastUse
-  if (publishedLastUse !== null && typeof publishedLastUse === 'object') {
-    for (const [id, raw] of Object.entries(publishedLastUse)) {
-      const entry = raw as LastUse | undefined
-      if (entry === null || typeof entry !== 'object') continue
-      const at = typeof entry.at === 'number' && Number.isFinite(entry.at) ? entry.at : undefined
-      const startedAt =
-        typeof entry.startedAt === 'number' && Number.isFinite(entry.startedAt)
-          ? entry.startedAt
-          : undefined
-      if (at === undefined && startedAt === undefined) continue
-      lastUse[id] = {
-        ...(startedAt === undefined ? {} : { startedAt }),
-        ...(at === undefined ? {} : { at }),
-        ...(typeof entry.ok === 'boolean' ? { ok: entry.ok } : {}),
-        ...(typeof entry.code === 'string' && entry.code.length > 0 ? { code: entry.code } : {}),
-        ...(entry.fallback === true ? { fallback: true } : {}),
-        ...(typeof entry.failoverProfileId === 'string' && entry.failoverProfileId.length > 0
-          ? { failoverProfileId: entry.failoverProfileId }
-          : {}),
-        ...(typeof entry.retries === 'number' && Number.isFinite(entry.retries) && entry.retries > 0
-          ? { retries: Math.floor(entry.retries) }
-          : {}),
-      }
-    }
-  }
-  // The environment probe is OPTIONAL decoration: a missing or malformed value
-  // only costs the "detect from environment" option, never a render.
-  const environmentProxy = ((): DetectedProxy | null => {
-    const raw = (body?.environment as { proxy?: unknown } | undefined)?.proxy
-    if (raw === null || typeof raw !== 'object') return null
-    const candidate = raw as Record<string, unknown>
-    const protocol = candidate.protocol
-    if (protocol !== 'http' && protocol !== 'https' && protocol !== 'socks5') return null
-    if (typeof candidate.host !== 'string' || candidate.host.length === 0) return null
-    const port = candidate.port
-    if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return null
-    return {
-      source: typeof candidate.source === 'string' ? candidate.source : 'environment',
-      protocol,
-      host: candidate.host,
-      port,
-      hadCredentials: candidate.hadCredentials === true,
-    }
-  })()
-  const heartbeat: Record<string, HeartbeatState> = {}
-  const publishedHeartbeat = body?.heartbeat
-  if (publishedHeartbeat !== null && typeof publishedHeartbeat === 'object') {
-    for (const [id, raw] of Object.entries(publishedHeartbeat)) {
-      const entry = raw as any
-      if (entry && (entry.status === 'healthy' || entry.status === 'unreachable')) {
-        heartbeat[id] = {
-          status: entry.status,
-          lastCheckAt: typeof entry.lastCheckAt === 'number' ? entry.lastCheckAt : undefined,
-          lastSuccessAt: typeof entry.lastSuccessAt === 'number' ? entry.lastSuccessAt : undefined,
-          latencyMs: typeof entry.latencyMs === 'number' ? entry.latencyMs : null,
-          error: typeof entry.error === 'string' ? entry.error : undefined,
-          fails: typeof entry.fails === 'number' ? entry.fails : 0,
-        }
-      }
-    }
-  }
-  const bypassAll = body?.bypassAll === true
-  const llmAvailable = body?.llmAvailable === true
-  const search = normalizeSearchTraffic(body?.search)
-  return {
-    rows,
-    publishedRows: rows,
-    hits,
-    problems,
-    lastUse,
-    heartbeat,
-    ...(search === undefined ? {} : { search }),
-    environmentProxy,
-    bypassAll,
-    llmAvailable,
-  }
-}
 
 /**
  * Catalogue polling while the page is open.
@@ -854,126 +366,6 @@ function touchCatalogPolling(): void {
   }, CATALOG_REFRESH_MS)
 }
 
-const byName = (a: ProviderRow, b: ProviderRow): number => a.name.localeCompare(b.name)
-
-function view(route: Partial<RouteValue> | undefined): RouteValue {
-  return {
-    enabled: route?.enabled === true,
-    profileId: typeof route?.profileId === 'string' ? route.profileId : '',
-    useDefault: route?.useDefault === true,
-    protocol: PROTOCOLS.includes(route?.protocol as Protocol) ? (route!.protocol as Protocol) : 'http',
-    host: route?.host ?? '',
-    port: route?.port ?? 0,
-    username: route?.username ?? '',
-    password: route?.password ?? '',
-    proxyTls: route?.proxyTls === true,
-    proxyTlsRejectUnauthorized: route?.proxyTlsRejectUnauthorized !== false,
-    onlyHosts: route?.onlyHosts ?? '',
-    bypassHosts: route?.bypassHosts ?? '',
-    testTarget: route?.testTarget ?? '',
-    backupProfileIds: Array.isArray(route?.backupProfileIds) ? [...route!.backupProfileIds] : [],
-    enableProxyFailover: route?.enableProxyFailover === true,
-  }
-}
-
-/** Schema defaults for one preset, so a half-filled one still renders. */
-function profileView(profile: Partial<ProfileValue> | undefined): ProfileValue {
-  const result: ProfileValue = {
-    protocol: PROTOCOLS.includes(profile?.protocol as Protocol)
-      ? (profile!.protocol as Protocol)
-      : 'http',
-    host: typeof profile?.host === 'string' ? profile.host : '',
-    port: typeof profile?.port === 'number' ? profile.port : 0,
-    username: typeof profile?.username === 'string' ? profile.username : '',
-    password: typeof profile?.password === 'string' ? profile.password : '',
-    proxyTls: profile?.proxyTls === true,
-    proxyTlsRejectUnauthorized: profile?.proxyTlsRejectUnauthorized !== false,
-    backupProfileIds: Array.isArray(profile?.backupProfileIds) ? [...profile!.backupProfileIds] : [],
-    enableProxyFailover: profile?.enableProxyFailover === true,
-  }
-  if (!result.backupProfileIds.length) {
-    delete (result as any).backupProfileIds
-  }
-  if (!result.enableProxyFailover) {
-    delete (result as any).enableProxyFailover
-  }
-  return result
-}
-
-/** Drop the brackets WHATWG URL keeps on an IPv6 literal host. */
-function unbracket(hostname: string): string {
-  return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname
-}
-
-/**
- * Split a pasted full proxy URL into route fields, or `undefined` when the text
- * is not one.
- *
- * `socks5` is a NON-special scheme, so WHATWG URL still parses its userinfo and
- * port (verified), but three quirks are handled here:
- *  - the userinfo is NOT percent-decoded by the parser, so it is decoded here;
- *  - an IPv6 literal comes back bracketed, and the host field wants it bare;
- *  - a DEFAULT port is stripped by WHATWG for http/https; the original text is
- *    consulted so an explicitly written :80/:443 is preserved, while an absent
- *    port still stays 0 ("not configured") instead of being invented.
- */
-function explicitPortOf(text: string): number {
-  const authority = text.slice(text.indexOf('://') + 3).split(/[/?#]/, 1)[0]
-  const hostPort = authority.slice(authority.lastIndexOf('@') + 1)
-  const match = /^\[[^\]]+\]:(\d+)$/.exec(hostPort) ?? /^[^:]+:(\d+)$/.exec(hostPort)
-  if (match === null) return 0
-  const port = Number.parseInt(match[1], 10)
-  return Number.isNaN(port) ? 0 : port
-}
-
-function splitProxyUrl(text: string): Partial<RouteValue> | undefined {
-  const trimmed = text.trim()
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return undefined
-  let url: URL
-  try {
-    url = new URL(trimmed)
-  } catch {
-    return undefined
-  }
-  const scheme = url.protocol.slice(0, -1).toLowerCase()
-  let protocol: Protocol | undefined
-  let proxyTls = false
-  if (scheme === 'socks' || scheme === 'socks5') {
-    protocol = 'socks5'
-  } else if (scheme === 'socks5s' || scheme === 'socks5+tls') {
-    protocol = 'socks5'
-    proxyTls = true
-  } else if (scheme === 'http' || scheme === 'https') {
-    protocol = scheme
-  }
-  if (protocol === undefined || !PROTOCOLS.includes(protocol)) return undefined
-  if (url.hostname.length === 0) return undefined
-  const decode = (value: string): string => {
-    try {
-      return decodeURIComponent(value)
-    } catch {
-      return value
-    }
-  }
-  const parsedPort = url.port.length > 0
-    ? Number.parseInt(url.port, 10)
-    : explicitPortOf(trimmed)
-  const result: Partial<RouteValue> = {
-    protocol,
-    host: unbracket(url.hostname),
-    port: Number.isNaN(parsedPort) ? 0 : parsedPort,
-    username: decode(url.username),
-    password: decode(url.password),
-    // ALWAYS explicit, including `false`. Omitting it left whatever `proxyTls` the
-    // card already held, so pasting a plain `socks5://` over a card that had the
-    // TLS tunnel on produced a SOCKS5-over-TLS connection the URL never asked for
-    // — which fails against a plain proxy, and the failure reads as "the address
-    // is wrong".
-    proxyTls,
-  }
-  return result
-}
-
 /**
  * Pending writes, one debounced timer per provider+field.
  *
@@ -991,69 +383,6 @@ function splitProxyUrl(text: string): Partial<RouteValue> | undefined {
 const WRITE_DELAY_MS = 300
 type PendingWrite = { timer?: ReturnType<typeof setTimeout>; flush: () => Promise<void> }
 const pendingWrites = new Map<string, PendingWrite>()
-
-/**
- * Where the page remembers its own VIEW preferences.
- *
- * The settings page is torn down and remounted whenever the user navigates
- * away, so anything held in `useState` alone resets: a user who prefers the
- * compact list had to switch back on every visit. These are preferences about
- * how to LOOK at the page, never about what it configures, so they live in
- * `localStorage` rather than in the plugin's settings file — writing them to
- * `cordis.patch.yml` would make a display toggle look like configuration, and
- * a failed settings write would silently discard it.
- */
-const VIEW_PREFS_KEY = 'dsh-provider-proxy:view'
-
-type ViewPrefs = {
-  viewMode?: 'card' | 'compact'
-  statusFilter?: 'all' | 'proxied' | 'direct' | 'rejected'
-  /** Which settings tab was open; the page reopens where the user left it. */
-  tab?: 'providers' | 'presets' | 'global' | 'backup'
-}
-
-/** Stored preferences, or `{}` when storage is missing or unreadable. */
-function readViewPrefs(): ViewPrefs {
-  try {
-    const raw = globalThis.localStorage?.getItem(VIEW_PREFS_KEY)
-    if (typeof raw !== 'string' || raw.length === 0) return {}
-    const parsed = JSON.parse(raw) as ViewPrefs
-    if (parsed === null || typeof parsed !== 'object') return {}
-    const out: ViewPrefs = {}
-    if (parsed.viewMode === 'card' || parsed.viewMode === 'compact') out.viewMode = parsed.viewMode
-    if (
-      parsed.statusFilter === 'all' ||
-      parsed.statusFilter === 'proxied' ||
-      parsed.statusFilter === 'direct' ||
-      parsed.statusFilter === 'rejected'
-    ) {
-      out.statusFilter = parsed.statusFilter
-    }
-    if (
-      parsed.tab === 'providers' ||
-      parsed.tab === 'presets' ||
-      parsed.tab === 'global' ||
-      parsed.tab === 'backup'
-    ) {
-      out.tab = parsed.tab
-    }
-    return out
-  } catch {
-    // Private mode, a quota error, or a corrupt value: the page still works,
-    // it just forgets the preference.
-    return {}
-  }
-}
-
-/** Persist one preference, merging with what is already stored. */
-function writeViewPrefs(patch: ViewPrefs): void {
-  try {
-    const next = { ...readViewPrefs(), ...patch }
-    globalThis.localStorage?.setItem(VIEW_PREFS_KEY, JSON.stringify(next))
-  } catch {
-    // A view preference that cannot be saved must never break the page.
-  }
-}
 
 /**
  * Writes are serialized so a test can await every write it flushed without
@@ -1121,9 +450,6 @@ const RETRY_GLOBAL_FIELDS = new Set(['retryAttempts', 'retryBackoffBaseMs'])
 
 /** Global fields whose edit must NOT invalidate cached self-check answers. */
 const TEST_NEUTRAL_GLOBAL_FIELDS = new Set([...HEARTBEAT_GLOBAL_FIELDS, ...SEARCH_GLOBAL_FIELDS, ...RETRY_GLOBAL_FIELDS])
-
-/** The provider directory, cached module-side. See renderPage. */
-let directoryCache: ProviderRow[] | undefined
 
 /**
  * Everything the page learned about its own wiring, rendered verbatim.
@@ -3774,6 +3100,218 @@ function renderPage(ctx: any): unknown {
     )
   }
 
+  /** Render the shared 16px alert triangle icon used by top-level banners. */
+  const alertTriangleIcon = (): unknown =>
+    h(
+      'svg',
+      {
+        width: 16,
+        height: 16,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 2,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        style: { flexShrink: 0 },
+        'aria-hidden': 'true',
+      },
+      h('path', { d: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z' }),
+      h('line', { x1: 12, y1: 9, x2: 12, y2: 13 }),
+      h('line', { x1: 12, y1: 17, x2: 12.01, y2: 17 }),
+    )
+
+  /** Render the 5 shared proxy transport fields (protocol, host, port, username, password). */
+  const renderEndpointFields = (options: {
+    endpoint: { protocol: string; host: string; port: number; username: string; password: string }
+    onFieldChange: (field: 'protocol' | 'host' | 'port' | 'username' | 'password', value: unknown) => void
+    onPasteUrl: (parts: Record<string, unknown>) => void
+    passwordVisible: boolean
+    onTogglePassword: () => void
+    portPlaceholder: string
+    hostHint?: string
+    hostInvalid?: boolean
+    protocolHint?: string
+    passwordHint: string
+  }): unknown[] => [
+    field(
+      t.protocol,
+      h(
+        'select',
+        {
+          className: styles.input,
+          style: S.input,
+          value: options.endpoint.protocol,
+          onChange: (event: any) => options.onFieldChange('protocol', event.target.value),
+        },
+        ...PROTOCOLS.map(protocol =>
+          h('option', { key: protocol, value: protocol }, protocol.toUpperCase()),
+        ),
+      ),
+      options.protocolHint,
+    ),
+    field(
+      t.host,
+      h('input', {
+        className: styles.input,
+        style: S.input,
+        placeholder: '127.0.0.1',
+        value: options.endpoint.host,
+        onChange: (event: any) => options.onFieldChange('host', event.target.value),
+        onPaste: onProxyUrlPaste(options.onPasteUrl),
+      }),
+      options.hostHint,
+      options.hostInvalid,
+    ),
+    field(
+      t.port,
+      h('input', {
+        className: styles.input,
+        style: S.input,
+        type: 'number',
+        min: 1,
+        max: 65535,
+        placeholder: options.portPlaceholder,
+        value: options.endpoint.port === 0 ? '' : String(options.endpoint.port),
+        onChange: (event: any) => {
+          const parsed = Number.parseInt(event.target.value, 10)
+          options.onFieldChange('port', Number.isNaN(parsed) ? 0 : parsed)
+        },
+      }),
+    ),
+    field(
+      t.username,
+      h('input', {
+        className: styles.input,
+        style: S.input,
+        autoComplete: 'off',
+        value: options.endpoint.username,
+        onChange: (event: any) => options.onFieldChange('username', event.target.value),
+      }),
+    ),
+    field(
+      t.password,
+      h(
+        'div',
+        { style: S.passwordControl },
+        h('input', {
+          className: styles.input,
+          style: { ...S.input, paddingRight: '36px' },
+          type: options.passwordVisible ? 'text' : 'password',
+          autoComplete: 'off',
+          value: options.endpoint.password,
+          onChange: (event: any) => options.onFieldChange('password', event.target.value),
+        }),
+        passwordToggle(options.passwordVisible, options.onTogglePassword),
+      ),
+      options.passwordHint,
+      false,
+      true,
+    ),
+  ]
+
+  /** Render the shared `<option>` list for provider preset binding selectors. */
+  const renderProfileBindingOptions = (boundProfile: string): unknown[] => [
+    h('option', { key: 'own', value: '' }, t.profileBindingOwn),
+    h(
+      'option',
+      { key: 'default', value: DEFAULT_PROFILE_BINDING },
+      `${t.profileBindingPrefix}${DEFAULT_PROFILE_LABEL.replace(
+        ' (Default)',
+        '',
+      )} (${endpointAddress(defaultView)})`,
+    ),
+    ...profileEntries.map(entry =>
+      h(
+        'option',
+        { key: entry.name, value: entry.name },
+        `${t.profileBindingPrefix}${entry.name} (${endpointAddress(entry.value)})`,
+      ),
+    ),
+    // A route may still point at a preset that was deleted while this
+    // page was open. Without an option for it the select would render
+    // blank, which reads as "no choice made".
+    boundProfile.length > 0 && !profileEntries.some(entry => entry.name === boundProfile)
+      ? h(
+          'option',
+          { key: `missing:${boundProfile}`, value: boundProfile },
+          `${t.profileBindingPrefix}${boundProfile}${t.profileMissingOption}`,
+        )
+      : null,
+  ]
+
+  /** Render the common self-check result badges shared by card and compact rows. */
+  const renderTestOutcomeParts = (
+    copyPrefix: string,
+    result: ReturnType<typeof testResultFrom>,
+    options: { includeTarget: boolean; latencyBold?: boolean },
+  ): unknown[] => {
+    const targetNode =
+      options.includeTarget && result.target !== undefined
+        ? h(
+            'span',
+            {
+              key: 'target',
+              style: {
+                flexBasis: '100%',
+                fontSize: '11px',
+                color: 'var(--dsw-alias-label-secondary)',
+                wordBreak: 'break-all',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '3px',
+              },
+            },
+            `${t.testTargetLabel}${result.target}${targetSourceSuffix(result, t)}`,
+            copyButton(`${copyPrefix}:target`, String(result.target), t.copy),
+          )
+        : null
+
+    if (result.ok === true) {
+      return [
+        // The band colour belongs to the LATENCY alone. The
+        // status sits beside it in the plain label colour:
+        // colouring the whole line made a successful check
+        // over 1500 ms read as a failure.
+        h(
+          'span',
+          {
+            key: 'lat',
+            style: options.latencyBold
+              ? { color: latencyColor(result.ms), fontWeight: '500' }
+              : { color: latencyColor(result.ms) },
+          },
+          `✓ ${typeof result.ms === 'number' ? result.ms : '—'} ms`,
+        ),
+        typeof result.status === 'number'
+          ? h('span', { key: 'status' }, `HTTP ${result.status}`)
+          : null,
+        result.ip === undefined
+          ? null
+          : h(
+              'span',
+              { key: 'ip', style: { display: 'inline-flex', alignItems: 'center', gap: '3px' } },
+              `${t.exitIpLabel}${result.ip}`,
+              copyButton(`${copyPrefix}:ip`, String(result.ip), t.copy),
+            ),
+        result.direct === true ? h('span', { key: 'direct' }, t.directLabel) : null,
+        result.cached === true ? h('span', { key: 'cached' }, t.cachedLabel) : null,
+        targetNode,
+      ]
+    }
+
+    return [
+      h(
+        'span',
+        { key: 'err', style: { ...S.testFailure, display: 'inline-flex', alignItems: 'center', gap: '3px' } },
+        `✗ ${result.error}`,
+        copyButton(`${copyPrefix}:err`, String(result.error), t.copy),
+      ),
+      typeof result.status === 'number' ? h('span', { key: 'status' }, `HTTP ${result.status}`) : null,
+      targetNode,
+    ]
+  }
+
   const defaultBlock = h(
     'div',
     { className: styles.defaultCard, style: S.defaultCard, key: 'default-proxy' },
@@ -3803,80 +3341,17 @@ function renderPage(ctx: any): unknown {
     h(
       'div',
       { className: styles.formGrid, style: S.formGrid, key: 'default:form-grid' },
-      field(
-        t.protocol,
-        h(
-          'select',
-          {
-            className: styles.input,
-            style: S.input,
-            value: defaultView.protocol,
-            onChange: (event: any) => bindDefault('protocol')(event.target.value),
-          },
-          ...PROTOCOLS.map(protocol =>
-            h('option', { key: protocol, value: protocol }, protocol.toUpperCase()),
-          ),
-        ),
-      ),
-      field(
-        t.host,
-        h('input', {
-          className: styles.input,
-          style: S.input,
-          placeholder: '127.0.0.1',
-          value: defaultView.host,
-          onChange: (event: any) => bindDefault('host')(event.target.value),
-          // Same convenience as the cards: a full URL fills the whole block.
-          onPaste: onProxyUrlPaste(applyDefaultUrl),
-        }),
-        defaultHostWhy ?? t.hostHint,
-        defaultHostWhy !== undefined,
-      ),
-      field(
-        t.port,
-        h('input', {
-          className: styles.input,
-          style: S.input,
-          type: 'number',
-          min: 1,
-          max: 65535,
-          placeholder: '7890',
-          value: defaultView.port === 0 ? '' : String(defaultView.port),
-          onChange: (event: any) => {
-            const parsed = Number.parseInt(event.target.value, 10)
-            bindDefault('port')(Number.isNaN(parsed) ? 0 : parsed)
-          },
-        }),
-      ),
-      field(
-        t.username,
-        h('input', {
-          className: styles.input,
-          style: S.input,
-          autoComplete: 'off',
-          value: defaultView.username,
-          onChange: (event: any) => bindDefault('username')(event.target.value),
-        }),
-      ),
-      field(
-        t.password,
-        h(
-          'div',
-          { style: S.passwordControl },
-          h('input', {
-            className: styles.input,
-            style: { ...S.input, paddingRight: '36px' },
-            type: defaultPasswordVisible === true ? 'text' : 'password',
-            autoComplete: 'off',
-            value: defaultView.password,
-            onChange: (event: any) => bindDefault('password')(event.target.value),
-          }),
-          passwordToggle(defaultPasswordVisible === true, toggleDefaultPassword),
-        ),
-        t.passwordHintProxy,
-        false,
-        true,
-      ),
+      ...renderEndpointFields({
+        endpoint: defaultView,
+        onFieldChange: (fieldName, value) => bindDefault(fieldName)(value),
+        onPasteUrl: applyDefaultUrl,
+        passwordVisible: defaultPasswordVisible === true,
+        onTogglePassword: toggleDefaultPassword,
+        portPlaceholder: '7890',
+        hostHint: defaultHostWhy ?? t.hostHint,
+        hostInvalid: defaultHostWhy !== undefined,
+        passwordHint: t.passwordHintProxy,
+      }),
     ),
     defaultView.protocol === 'socks5'
       ? socks5TlsControls(
@@ -4131,84 +3606,17 @@ function renderPage(ctx: any): unknown {
         h(
           'div',
           { className: styles.formGrid, style: S.formGrid },
-          field(
-            t.protocol,
-            h(
-              'select',
-              {
-                className: styles.input,
-                style: S.input,
-                value: entry.value.protocol,
-                onChange: (event: any) => bindProfile(entry.name, 'protocol')(event.target.value),
-              },
-              ...PROTOCOLS.map(protocol =>
-                h('option', { key: protocol, value: protocol }, protocol.toUpperCase()),
-              ),
-            ),
-            undefined,
-          ),
-          field(
-            t.host,
-            h('input', {
-              className: styles.input,
-              style: S.input,
-              placeholder: '127.0.0.1',
-              value: entry.value.host,
-              onChange: (event: any) => bindProfile(entry.name, 'host')(event.target.value),
-              onPaste: onProxyUrlPaste(parts => applyProfileUrl(entry.name, parts)),
-            }),
-            entry.value.host.trim().length === 0 ? t.hostHint : proxyHostProblem(entry.value.host),
-            entry.value.host.trim().length > 0 && proxyHostProblem(entry.value.host) !== undefined,
-          ),
-          field(
-            t.port,
-            h('input', {
-              className: styles.input,
-              style: S.input,
-              type: 'number',
-              min: 1,
-              max: 65535,
-              placeholder: '7891',
-              value: entry.value.port === 0 ? '' : String(entry.value.port),
-              onChange: (event: any) => {
-                const parsed = Number.parseInt(event.target.value, 10)
-                bindProfile(entry.name, 'port')(Number.isNaN(parsed) ? 0 : parsed)
-              },
-            }),
-            undefined,
-          ),
-          field(
-            t.username,
-            h('input', {
-              className: styles.input,
-              style: S.input,
-              autoComplete: 'off',
-              value: entry.value.username,
-              onChange: (event: any) => bindProfile(entry.name, 'username')(event.target.value),
-            }),
-            undefined,
-          ),
-          field(
-            t.password,
-            h(
-              'div',
-              { style: S.passwordControl },
-              h('input', {
-                className: styles.input,
-                style: { ...S.input, paddingRight: '36px' },
-                type: profilePasswordVisible[entry.name] === true ? 'text' : 'password',
-                autoComplete: 'off',
-                value: entry.value.password,
-                onChange: (event: any) => bindProfile(entry.name, 'password')(event.target.value),
-              }),
-              passwordToggle(profilePasswordVisible[entry.name] === true, () =>
-                toggleProfilePassword(entry.name),
-              ),
-            ),
-            t.passwordHintProxy,
-            false,
-            true,
-          ),
+          ...renderEndpointFields({
+            endpoint: entry.value,
+            onFieldChange: (fieldName, value) => bindProfile(entry.name, fieldName)(value),
+            onPasteUrl: parts => applyProfileUrl(entry.name, parts),
+            passwordVisible: profilePasswordVisible[entry.name] === true,
+            onTogglePassword: () => toggleProfilePassword(entry.name),
+            portPlaceholder: '7891',
+            hostHint: entry.value.host.trim().length === 0 ? t.hostHint : proxyHostProblem(entry.value.host),
+            hostInvalid: entry.value.host.trim().length > 0 && proxyHostProblem(entry.value.host) !== undefined,
+            passwordHint: t.passwordHintProxy,
+          }),
         ),
         entry.value.protocol === 'socks5'
           ? socks5TlsControls(
@@ -5107,87 +4515,17 @@ function renderPage(ctx: any): unknown {
         // Built once and either rendered (this route carries its own address) or
         // replaced by a one-line note (it inherits the shared default), so a card
         // can never show an input that does not apply to it.
-        const endpointFields = [
-          field(
-            t.protocol,
-            h(
-              'select',
-              {
-                className: styles.input,
-                style: S.input,
-                value: route.protocol,
-                onChange: (event: any) => bind(row.id, 'protocol')(event.target.value),
-              },
-              ...PROTOCOLS.map(protocol =>
-                h('option', { key: protocol, value: protocol }, protocol.toUpperCase()),
-              ),
-            ),
-            route.protocol === 'socks5' ? t.socks5Hint : undefined,
-          ),
-          field(
-            t.host,
-            h('input', {
-              className: styles.input,
-              style: S.input,
-              placeholder: '127.0.0.1',
-              value: route.host,
-              onChange: (event: any) => bind(row.id, 'host')(event.target.value),
-              // A pasted full proxy URL fills every transport field at once.
-              onPaste: onProxyUrlPaste(parts => applyCardUrl(row.id, parts)),
-            }),
-            t.hostHint,
-          ),
-          field(
-            t.port,
-            h('input', {
-              className: styles.input,
-              style: S.input,
-              type: 'number',
-              min: 1,
-              max: 65535,
-              placeholder: '7890',
-              value: route.port === 0 ? '' : String(route.port),
-              onChange: (event: any) => {
-                const parsed = Number.parseInt(event.target.value, 10)
-                bind(row.id, 'port')(Number.isNaN(parsed) ? 0 : parsed)
-              },
-            }),
-          ),
-          field(
-            t.username,
-            h('input', {
-              className: styles.input,
-              style: S.input,
-              autoComplete: 'off',
-              value: route.username,
-              onChange: (event: any) => bind(row.id, 'username')(event.target.value),
-            }),
-          ),
-          // Every transport accepts a password: SOCKS5 hands it to
-          // Socks5ProxyAgent as an option, HTTP/HTTPS embed it in the proxy URL
-          // userinfo (undici turns that into Proxy-Authorization). It is stored on
-          // the route, so it lands in the settings file with the rest of the
-          // config; the diagnostics only ever surface a credential-free origin.
-          field(
-            t.password,
-            h(
-              'div',
-              { style: S.passwordControl },
-              h('input', {
-                className: styles.input,
-                style: { ...S.input, paddingRight: '36px' },
-                type: passwordVisible[row.id] === true ? 'text' : 'password',
-                autoComplete: 'off',
-                value: route.password,
-                onChange: (event: any) => bind(row.id, 'password')(event.target.value),
-              }),
-              passwordToggle(passwordVisible[row.id] === true, () => togglePassword(row.id)),
-            ),
-            route.protocol === 'socks5' ? t.passwordHint : t.passwordHintProxy,
-            false,
-            true,
-          ),
-        ]
+        const endpointFields = renderEndpointFields({
+          endpoint: route,
+          onFieldChange: (fieldName, value) => bind(row.id, fieldName)(value),
+          onPasteUrl: parts => applyCardUrl(row.id, parts),
+          passwordVisible: passwordVisible[row.id] === true,
+          onTogglePassword: () => togglePassword(row.id),
+          portPlaceholder: '7890',
+          hostHint: t.hostHint,
+          protocolHint: route.protocol === 'socks5' ? t.socks5Hint : undefined,
+          passwordHint: route.protocol === 'socks5' ? t.passwordHint : t.passwordHintProxy,
+        })
         // The pill describes the ROUTE, never provider availability: a saved
         // route can outlive the Host directory, and whether that directory lists
         // it must not make the proxy switch read as "offline" or "proxied".
@@ -5368,32 +4706,7 @@ function renderPage(ctx: any): unknown {
                     bindRouteProfile(row.id)(value)
                   },
                 },
-                h('option', { key: 'own', value: '' }, t.profileBindingOwn),
-                h(
-                  'option',
-                  { key: 'default', value: DEFAULT_PROFILE_BINDING },
-                  `${t.profileBindingPrefix}${DEFAULT_PROFILE_LABEL.replace(
-                    ' (Default)',
-                    '',
-                  )} (${endpointAddress(defaultView)})`,
-                ),
-                ...profileEntries.map(entry =>
-                  h(
-                    'option',
-                    { key: entry.name, value: entry.name },
-                    `${t.profileBindingPrefix}${entry.name} (${endpointAddress(entry.value)})`,
-                  ),
-                ),
-                // A route may still point at a preset that was deleted while this
-                // page was open. Without an option for it the select would render
-                // blank, which reads as "no choice made".
-                boundProfile.length > 0 && !profileEntries.some(entry => entry.name === boundProfile)
-                  ? h(
-                      'option',
-                      { key: `missing:${boundProfile}`, value: boundProfile },
-                      `${t.profileBindingPrefix}${boundProfile}${t.profileMissingOption}`,
-                    )
-                  : null,
+                ...renderProfileBindingOptions(boundProfile),
               ),
             ),
           ),
@@ -5473,88 +4786,7 @@ function renderPage(ctx: any): unknown {
                   ? h(
                       'div',
                       { style: S.testResult },
-                      result.ok === true
-                        ? [
-                            // The band colour belongs to the LATENCY alone. The
-                            // status sits beside it in the plain label colour:
-                            // colouring the whole line made a successful check
-                            // over 1500 ms read as a failure.
-                            h(
-                              'span',
-                              { key: 'lat', style: { color: latencyColor(result.ms) } },
-                              `✓ ${typeof result.ms === 'number' ? result.ms : '—'} ms`,
-                            ),
-                            typeof result.status === 'number'
-                              ? h(
-                                  'span',
-                                  { key: 'status' },
-                                  `HTTP ${result.status}`,
-                                )
-                              : null,
-                            result.ip === undefined
-                              ? null
-                              : h(
-                                  'span',
-                                  { key: 'ip', style: { display: 'inline-flex', alignItems: 'center', gap: '3px' } },
-                                  `${t.exitIpLabel}${result.ip}`,
-                                  copyButton(`${row.id}:ip`, result.ip, t.copy),
-                                ),
-                            result.direct === true
-                              ? h('span', { key: 'direct' }, t.directLabel)
-                              : null,
-                            result.cached === true
-                              ? h('span', { key: 'cached' }, t.cachedLabel)
-                              : null,
-                            result.target === undefined
-                              ? null
-                              : h(
-                                  'span',
-                                  {
-                                    key: 'target',
-                                    style: {
-                                      flexBasis: '100%',
-                                      fontSize: '11px',
-                                      color: 'var(--dsw-alias-label-secondary)',
-                                      wordBreak: 'break-all',
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: '3px',
-                                    },
-                                  },
-                                  `${t.testTargetLabel}${result.target}${targetSourceSuffix(result, t)}`,
-                                  copyButton(`${row.id}:target`, result.target, t.copy),
-                                ),
-                          ]
-                        : [
-                            h(
-                              'span',
-                              { key: 'err', style: { ...S.testFailure, display: 'inline-flex', alignItems: 'center', gap: '3px' } },
-                              `✗ ${result.error}`,
-                              copyButton(`${row.id}:err`, String(result.error), t.copy),
-                            ),
-                            typeof result.status === 'number'
-                              ? h('span', { key: 'status' }, `HTTP ${result.status}`)
-                              : null,
-                            result.target === undefined
-                              ? null
-                              : h(
-                                  'span',
-                                  {
-                                    key: 'target',
-                                    style: {
-                                      flexBasis: '100%',
-                                      fontSize: '11px',
-                                      color: 'var(--dsw-alias-label-secondary)',
-                                      wordBreak: 'break-all',
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: '3px',
-                                    },
-                                  },
-                                  `${t.testTargetLabel}${result.target}${targetSourceSuffix(result, t)}`,
-                                  copyButton(`${row.id}:target`, result.target, t.copy),
-                                ),
-                          ],
+                      ...renderTestOutcomeParts(row.id, result, { includeTarget: true }),
                     )
                   : null,
                 // Promote this card's endpoint to the shared default. Offered only
@@ -5768,26 +5000,7 @@ function renderPage(ctx: any): unknown {
                 value: boundProfile.length > 0 ? boundProfile : useDefault ? DEFAULT_PROFILE_BINDING : '',
                 onChange: (event: any) => bindRouteProfile(row.id)(String(event.target.value)),
               },
-              h('option', { key: 'own', value: '' }, t.profileBindingOwn),
-              h(
-                'option',
-                { key: 'default', value: DEFAULT_PROFILE_BINDING },
-                `${t.profileBindingPrefix}${DEFAULT_PROFILE_LABEL.replace(' (Default)', '')} (${endpointAddress(defaultView)})`,
-              ),
-              ...profileEntries.map(entry =>
-                h(
-                  'option',
-                  { key: entry.name, value: entry.name },
-                  `${t.profileBindingPrefix}${entry.name} (${endpointAddress(entry.value)})`,
-                ),
-              ),
-              boundProfile.length > 0 && !profileEntries.some(entry => entry.name === boundProfile)
-                ? h(
-                    'option',
-                    { key: `missing:${boundProfile}`, value: boundProfile },
-                    `${t.profileBindingPrefix}${boundProfile}${t.profileMissingOption}`,
-                  )
-                : null,
+              ...renderProfileBindingOptions(boundProfile),
             ),
             h('span', { className: pill.className, style: pill.style }, pill.text),
             showTest
@@ -5829,41 +5042,10 @@ function renderPage(ctx: any): unknown {
                 { style: S.compactResultLine, key: `compact:${row.id}:result` },
                 result.pending === true
                   ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t.testRunning)
-                  : result.ok === true
-                    ? [
-                        h(
-                          'span',
-                          { key: 'lat', style: { color: latencyColor(result.ms), fontWeight: '500' } },
-                          `✓ ${result.ms ?? '—'} ms`,
-                        ),
-                        typeof result.status === 'number'
-                          ? h('span', { key: 'status' }, `HTTP ${result.status}`)
-                          : null,
-                        result.ip === undefined
-                          ? null
-                          : h(
-                              'span',
-                              { key: 'ip', style: { display: 'inline-flex', alignItems: 'center', gap: '3px' } },
-                              `${t.exitIpLabel}${result.ip}`,
-                              copyButton(`${row.id}:compact:ip`, String(result.ip), t.copy),
-                            ),
-                        result.direct === true ? h('span', { key: 'direct' }, t.directLabel) : null,
-                        result.cached === true ? h('span', { key: 'cached' }, t.cachedLabel) : null,
-                      ]
-                    : [
-                        h(
-                          'span',
-                          {
-                            key: 'err',
-                            style: { ...S.testFailure, display: 'inline-flex', alignItems: 'center', gap: '3px' },
-                          },
-                          `✗ ${result.error}`,
-                          copyButton(`${row.id}:compact:err`, String(result.error), t.copy),
-                        ),
-                        typeof result.status === 'number'
-                          ? h('span', { key: 'status' }, `HTTP ${result.status}`)
-                          : null,
-                      ],
+                  : renderTestOutcomeParts(`${row.id}:compact`, result, {
+                      includeTarget: false,
+                      latencyBold: true,
+                    }),
               ),
         )
 
@@ -5996,24 +5178,7 @@ function renderPage(ctx: any): unknown {
       ? h(
           'div',
           { className: styles.bypassAlertBanner, role: 'alert', style: S.bypassAlertBanner },
-          h(
-            'svg',
-            {
-              width: 16,
-              height: 16,
-              viewBox: '0 0 24 24',
-              fill: 'none',
-              stroke: 'currentColor',
-              strokeWidth: 2,
-              strokeLinecap: 'round',
-              strokeLinejoin: 'round',
-              style: { flexShrink: 0 },
-              'aria-hidden': 'true',
-            },
-            h('path', { d: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z' }),
-            h('line', { x1: 12, y1: 9, x2: 12, y2: 13 }),
-            h('line', { x1: 12, y1: 17, x2: 12.01, y2: 17 }),
-          ),
+          alertTriangleIcon(),
           h('div', null, h('strong', null, t.bypassAllBannerTitle), ' ', t.bypassAllBannerText),
         )
       : null,
@@ -6021,24 +5186,7 @@ function renderPage(ctx: any): unknown {
       ? h(
           'div',
           { className: styles.heartbeatAlertBanner, role: 'alert', style: S.heartbeatAlertBanner },
-          h(
-            'svg',
-            {
-              width: 16,
-              height: 16,
-              viewBox: '0 0 24 24',
-              fill: 'none',
-              stroke: 'currentColor',
-              strokeWidth: 2,
-              strokeLinecap: 'round',
-              strokeLinejoin: 'round',
-              style: { flexShrink: 0 },
-              'aria-hidden': 'true',
-            },
-            h('path', { d: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z' }),
-            h('line', { x1: 12, y1: 9, x2: 12, y2: 13 }),
-            h('line', { x1: 12, y1: 17, x2: 12.01, y2: 17 }),
-          ),
+          alertTriangleIcon(),
           h(
             'div',
             null,
@@ -6096,24 +5244,7 @@ function renderPage(ctx: any): unknown {
       ? h(
           'div',
           { className: styles.searchAlertBanner, role: 'alert', style: S.searchAlertBanner, key: 'search-alert' },
-          h(
-            'svg',
-            {
-              width: 16,
-              height: 16,
-              viewBox: '0 0 24 24',
-              fill: 'none',
-              stroke: 'currentColor',
-              strokeWidth: 2,
-              strokeLinecap: 'round',
-              strokeLinejoin: 'round',
-              style: { flexShrink: 0 },
-              'aria-hidden': 'true',
-            },
-            h('path', { d: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z' }),
-            h('line', { x1: 12, y1: 9, x2: 12, y2: 13 }),
-            h('line', { x1: 12, y1: 17, x2: 12.01, y2: 17 }),
-          ),
+          alertTriangleIcon(),
           h(
             'div',
             null,
