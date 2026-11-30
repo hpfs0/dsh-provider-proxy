@@ -132,21 +132,24 @@ interface ProxyConfig {
   readonly retryBackoffBaseMs?: unknown
 }
 
-function plainProviders(
-  config: ProxyConfig | undefined,
-): Record<string, Partial<ProviderProxyRouteValue>> {
-  return plainDict<Partial<ProviderProxyRouteValue>>(config?.providers, {})
+/** Unwrap a schemastery `.volatile()` fiber field: `.get()` when present, else the raw value. */
+function fiberValue(raw: unknown): unknown {
+  const snapshot = (raw as { get?: () => unknown } | undefined)?.get
+  return typeof snapshot === 'function' ? snapshot.call(raw as never) : raw
 }
 
 /** Read one Volatile dictionary field; absent means an empty dictionary. */
 function plainDict<T>(field: unknown, fallback: Record<string, T>): Record<string, T> {
-  const raw = field
-  if (raw === undefined) return fallback
+  if (field === undefined) return fallback
   // Under the Loader this is a Volatile reference; read it fresh every time so
   // a settings write is visible to the next request without a remount.
-  const snapshot = (raw as { get?: () => unknown }).get
-  const value = typeof snapshot === 'function' ? snapshot.call(raw) : raw
-  return (value ?? fallback) as Record<string, T>
+  return (fiberValue(field) ?? fallback) as Record<string, T>
+}
+
+function plainProviders(
+  config: ProxyConfig | undefined,
+): Record<string, Partial<ProviderProxyRouteValue>> {
+  return plainDict<Partial<ProviderProxyRouteValue>>(config?.providers, {})
 }
 
 /** Read the named presets, which are Volatile like every other setting. */
@@ -156,11 +159,8 @@ function plainProfiles(config: ProxyConfig | undefined): ProfileMap {
 
 /** Read the shared default endpoint, which is Volatile under the Loader too. */
 function plainDefaultProxy(config: ProxyConfig | undefined): Partial<DefaultProxyValue> {
-  const raw = config?.defaultProxy
-  if (raw === undefined) return {}
-  const snapshot = (raw as { get?: () => unknown }).get
-  const value = typeof snapshot === 'function' ? snapshot.call(raw) : raw
-  return (value ?? {}) as Partial<DefaultProxyValue>
+  if (config?.defaultProxy === undefined) return {}
+  return (fiberValue(config.defaultProxy) ?? {}) as Partial<DefaultProxyValue>
 }
 
 /**
@@ -170,17 +170,8 @@ function plainDefaultProxy(config: ProxyConfig | undefined): Partial<DefaultProx
  * being forced through a proxy that cannot reach it.
  */
 function plainLocalDirect(config: ProxyConfig | undefined): boolean {
-  const raw = config?.localDirect
-  if (raw === undefined) return true
-  const snapshot = (raw as { get?: () => unknown }).get
-  const value = typeof snapshot === 'function' ? snapshot.call(raw) : raw
-  return value !== false
-}
-
-/** Unwrap a schemastery `.volatile()` fiber field: `.get()` when present, else the raw value. */
-function fiberValue(raw: unknown): unknown {
-  const snapshot = (raw as { get?: () => unknown } | undefined)?.get
-  return typeof snapshot === 'function' ? snapshot.call(raw as never) : raw
+  if (config?.localDirect === undefined) return true
+  return fiberValue(config.localDirect) !== false
 }
 
 const fiberBool = (raw: unknown): boolean => fiberValue(raw) === true
@@ -304,6 +295,29 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     record.retired = true
   }
 
+  const retireRouteDispatchers = (entry: RouteEntry): void => {
+    retireDispatcher(entry.dispatcher)
+    for (const standby of entry.standbyDispatchers ?? []) {
+      retireDispatcher(standby.dispatcher)
+    }
+  }
+
+  const claimRouteDispatchers = (entry: RouteEntry): (() => void) => {
+    const releasePrimary = claimDispatcher(entry.dispatcher)
+    const releaseStandbys = (entry.standbyDispatchers ?? []).map(s => claimDispatcher(s.dispatcher))
+    return () => {
+      releasePrimary()
+      for (const r of releaseStandbys) r()
+    }
+  }
+
+  const closeRouteDispatchers = async (entry: RouteEntry): Promise<void> => {
+    await entry.dispatcher.close().catch(() => undefined)
+    for (const standby of entry.standbyDispatchers ?? []) {
+      await standby.dispatcher.close().catch(() => undefined)
+    }
+  }
+
   /**
    * Retire a whole generation of routes.
    *
@@ -311,12 +325,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
    * request on keeps its dispatcher until that stream lets go.
    */
   const retireTable = (entries: Map<string, RouteEntry>): void => {
-    for (const entry of entries.values()) {
-      retireDispatcher(entry.dispatcher)
-      for (const standby of entry.standbyDispatchers ?? []) {
-        retireDispatcher(standby.dispatcher)
-      }
-    }
+    for (const entry of entries.values()) retireRouteDispatchers(entry)
     entries.clear()
   }
 
@@ -449,6 +458,25 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       }
     }
   }
+
+  /** Shared RouterStore wiring for failover cooldown and global retry/bypass flags. */
+  const buildRouterStoreBase = (failoverKey: string, route: RouteEntry, release: () => void) => ({
+    dispatcher: route.dispatcher,
+    standbyDispatchers: route.standbyDispatchers,
+    enableProxyFailover: route.enableProxyFailover,
+    failbackCooldownMs: 10_000,
+    isPrimaryFailed: () => {
+      const failedAt = primaryFailures.get(failoverKey)
+      return failedAt !== undefined && Date.now() - failedAt < 10_000
+    },
+    markPrimaryFailed: () => primaryFailures.set(failoverKey, Date.now()),
+    markPrimaryRecovered: () => primaryFailures.delete(failoverKey),
+    enableFallbackDirect: plainEnableFallbackDirect(config),
+    bypassAll: plainBypassAll(config),
+    retryAttempts: plainRetryAttempts(config),
+    retryBackoffBaseMs: plainRetryBackoffBaseMs(config),
+    onLeaseRelease: release,
+  })
 
   /**
    * Resolve the chain the next `web_search` call takes, and the payload the
@@ -624,9 +652,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
    * cannot quietly multiply outbound requests.
    */
   const plainTestUrls = (): string[] => {
-    const raw = (config as { testUrl?: unknown } | undefined)?.testUrl
-    const snapshot = (raw as { get?: () => unknown } | undefined)?.get
-    const value = typeof snapshot === 'function' ? snapshot.call(raw) : raw
+    const value = fiberValue((config as { testUrl?: unknown } | undefined)?.testUrl)
     const list =
       typeof value === 'string'
         ? value
@@ -824,6 +850,22 @@ export function apply(ctx: any, config?: ProxyConfig): void {
    * report a broken proxy as a success — the one failure this whole feature
    * exists to eliminate.
    */
+  /** Parse a probe URL, compute its proxy/direct decision, and strip any embedded userinfo. */
+  const prepareProbeTarget = (
+    target: string,
+    route: RouteEntry,
+  ): { ok: true; viaProxy: boolean; requestTarget: string } | { ok: false } => {
+    try {
+      const url = new URL(target)
+      const viaProxy = route.decide(url.hostname) === 'proxy'
+      url.username = ''
+      url.password = ''
+      return { ok: true, viaProxy, requestTarget: url.toString() }
+    } catch {
+      return { ok: false }
+    }
+  }
+
   // NB: probeHeartbeatTarget (below) shares the same verdict rules — userinfo is
   // stripped before the request, a viaProxy 407 is a proxy-side failure, any
   // status < 500 counts as reachable, only 5xx (or transport errors) count as
@@ -835,10 +877,8 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     route: RouteEntry,
   ): Promise<Record<string, unknown>> => {
     const displayTarget = sanitizeTargetForDisplay(target)
-    let host: string | undefined
-    try {
-      host = new URL(target).hostname
-    } catch {
+    const prepared = prepareProbeTarget(target, route)
+    if (!prepared.ok) {
       return {
         ok: false,
         kind: 'target',
@@ -846,18 +886,9 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         error: `自检目标不是合法 URL：${displayTarget}`,
       }
     }
-    const viaProxy = route.decide(host) === 'proxy'
+    const { viaProxy, requestTarget } = prepared
     const started = performance.now()
     try {
-      // WHATWG URL keeps userinfo out of `origin`, but the request URL still
-      // carries it. The self-check never needs embedded credentials, so remove
-      // them from the request too rather than merely hiding them on display.
-      const requestTarget = ((): string => {
-        const url = new URL(target)
-        url.username = ''
-        url.password = ''
-        return url.toString()
-      })()
       const response = await undiciFetch(requestTarget, {
         // A direct probe must NOT carry the dispatcher, or undici would force it
         // through the proxy anyway.
@@ -1012,7 +1043,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
    * builder routing uses, so a setting can be verified BEFORE it is switched on
    * and a bad one is reported with the reason routing would have given.
    */
-  const runSelfCheck = async (provider: string): Promise<Record<string, unknown>> => {
+  const runSelfCheck = async (provider: string, checkToken?: number): Promise<Record<string, unknown>> => {
     let route = current.get(provider)
     let temporary = false
     const saved = plainProviders(config)[provider]
@@ -1095,14 +1126,25 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       for (const target of targets) {
         const outcome = await probeTarget(target, route)
         if (outcome.ok === true) {
-          heartbeatStates.set(provider, {
-            status: 'healthy',
-            lastCheckAt: Date.now(),
-            lastSuccessAt: Date.now(),
-            latencyMs: typeof outcome.ms === 'number' ? outcome.ms : null,
-            fails: 0,
-            error: undefined,
-          })
+          // Only a proxied probe on a live, enabled route whose configuration has
+          // not moved underneath the check may heal or seed heartbeat state: a
+          // direct probe (bypassAll / localDirect / bypassHosts) or a disabled
+          // trial check has not verified the proxy hop.
+          if (
+            !closed &&
+            saved?.enabled === true &&
+            outcome.viaProxy === true &&
+            (checkToken === undefined || routeStates.get(provider)?.token === checkToken)
+          ) {
+            heartbeatStates.set(provider, {
+              status: 'healthy',
+              lastCheckAt: Date.now(),
+              lastSuccessAt: Date.now(),
+              latencyMs: typeof outcome.ms === 'number' ? outcome.ms : null,
+              fails: 0,
+              error: undefined,
+            })
+          }
           return { ...outcome, targetSource: source }
         }
         last = outcome
@@ -1117,10 +1159,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       // A dispatcher built for one check must not outlive it: the table owns the
       // long-lived ones, and this one was never in the table to begin with.
       if (temporary) {
-        await route.dispatcher.close().catch(() => undefined)
-        for (const standby of route.standbyDispatchers ?? []) {
-          await standby.dispatcher.close().catch(() => undefined)
-        }
+        await closeRouteDispatchers(route)
       }
     }
   }
@@ -1144,24 +1183,12 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     target: string,
     route: RouteEntry,
   ): Promise<{ ok: boolean; latencyMs: number; error?: string }> => {
-    let host: string | undefined
-    try {
-      host = new URL(target).hostname
-    } catch {
+    const prepared = prepareProbeTarget(target, route)
+    if (!prepared.ok) {
       return { ok: false, latencyMs: 0, error: 'INVALID_URL' }
     }
-    const viaProxy = route.decide(host) === 'proxy'
+    const { viaProxy, requestTarget: cleanTarget } = prepared
     const started = performance.now()
-    const cleanTarget = ((): string => {
-      try {
-        const u = new URL(target)
-        u.username = ''
-        u.password = ''
-        return u.toString()
-      } catch {
-        return target
-      }
-    })()
     const runProbe = async (method: string) => {
       return await undiciFetch(cleanTarget, {
         method,
@@ -1226,14 +1253,25 @@ export function apply(ctx: any, config?: ProxyConfig): void {
           const provider = queue.shift()
           if (!provider) break
           const route = current.get(provider)
+          const probeToken = routeStates.get(provider)?.token
           if (!route) continue
           const jitterMs = 20 + Math.floor(Math.random() * 80)
           await new Promise(r => setTimeout(r, jitterMs))
           if (closed) break
+          if (routeStates.get(provider)?.token !== probeToken || current.get(provider) !== route) continue
           const { targets } = selfCheckTargetsOf(provider, route.testTarget)
           const target = targets[0] ?? DEFAULT_TEST_URL
           const result = await probeHeartbeatTarget(target, route)
           if (closed) break
+          // Drop stale probe results if the route was disabled, removed, or
+          // reconfigured while the probe was in flight.
+          if (
+            probeToken === undefined ||
+            routeStates.get(provider)?.token !== probeToken ||
+            !current.has(provider)
+          ) {
+            continue
+          }
           const currentRecord = heartbeatStates.get(provider)
           if (result.ok) {
             heartbeatStates.set(provider, {
@@ -1370,6 +1408,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       if (decision.clearLastUse) {
         lastUse.delete(provider)
         primaryFailures.delete(provider)
+        heartbeatStates.delete(provider)
         forgetChecks(provider)
       }
       routeStates.set(provider, { fingerprint, enabled: raw?.enabled === true, token })
@@ -1426,10 +1465,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     if (previousSearch !== undefined) {
       // Retired like a table entry: a search stream that has not issued its
       // request yet keeps the previous preset's dispatcher alive.
-      retireDispatcher(previousSearch.dispatcher)
-      for (const standby of previousSearch.standbyDispatchers ?? []) {
-        retireDispatcher(standby.dispatcher)
-      }
+      retireRouteDispatchers(previousSearch)
     }
 
     pruneCheckCache()
@@ -1674,7 +1710,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
                   return
                 }
                 const checkToken = routeStates.get(provider)?.token
-                pending = runSelfCheck(provider).then(result => {
+                pending = runSelfCheck(provider, checkToken).then(result => {
                   // A provider deleted while its check was in flight must not
                   // resurrect a cache entry under the same id.
                   if (checkToken !== undefined && routeStates.get(provider)?.token === checkToken) {
@@ -1744,6 +1780,19 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         )
       }
 
+      const recordDirectSearchResult = (response: unknown): void => {
+        const status = (response as { status?: unknown } | undefined)?.status
+        const ok = typeof status === 'number' ? status < 500 : true
+        if (!ok) searchCounters.failed += 1
+        searchLast = { lastAt: startedAt, ok, code: ok ? String(status ?? '') : String(status ?? 'ERROR') }
+        settle(WEB_SEARCH_KEY, token)(ok, response, {})
+      }
+      const recordDirectSearchError = (error: unknown): void => {
+        searchCounters.failed += 1
+        searchLast = { lastAt: startedAt, ok: false, code: failureCodeOf(error) }
+        settle(WEB_SEARCH_KEY, token)(false, error, {})
+      }
+
       if (plan.kind === 'direct') {
         searchCounters.direct += 1
         touchSearchCard()
@@ -1751,20 +1800,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         // The native path has no router scope to report through, so the outcome
         // is recorded here. `/providers` and the card's last-use line both read
         // these counters, and a search that failed must not look idle.
-        void direct.then(
-          (response: unknown) => {
-            const status = (response as { status?: unknown } | undefined)?.status
-            const ok = typeof status === 'number' ? status < 500 : true
-            if (!ok) searchCounters.failed += 1
-            searchLast = { lastAt: startedAt, ok, code: ok ? String(status ?? '') : String(status ?? 'ERROR') }
-            settle(WEB_SEARCH_KEY, token)(ok, response, {})
-          },
-          (error: unknown) => {
-            searchCounters.failed += 1
-            searchLast = { lastAt: startedAt, ok: false, code: failureCodeOf(error) }
-            settle(WEB_SEARCH_KEY, token)(false, error, {})
-          },
-        )
+        void direct.then(recordDirectSearchResult, recordDirectSearchError)
         return direct
       }
 
@@ -1777,36 +1813,24 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         touchSearchCard()
         return original.call(this, request, signal)
       }
-      const releasePrimary = claimDispatcher(route.dispatcher)
-      const releaseStandbys = (route.standbyDispatchers ?? []).map(s => claimDispatcher(s.dispatcher))
-      const release = () => {
-        releasePrimary()
-        for (const r of releaseStandbys) r()
-      }
+      const release = claimRouteDispatchers(route)
       // A `run` scope has no stream iterator that could release its claim when
       // the search never calls fetch, or when the fetch is decided direct /
       // bypassed. Release when the search settles; the router's own release on
       // a proxied request and the stream-end release are idempotent.
+      let settled = false
       let searchResult: unknown
       try {
         searchResult = router.run(
           {
-            dispatcher: route.dispatcher,
-            standbyDispatchers: route.standbyDispatchers,
-            enableProxyFailover: route.enableProxyFailover,
-            failbackCooldownMs: 10_000,
-            isPrimaryFailed: () => {
-              const failedAt = primaryFailures.get(WEB_SEARCH_KEY)
-              return failedAt !== undefined && Date.now() - failedAt < 10_000
-            },
-            markPrimaryFailed: () => primaryFailures.set(WEB_SEARCH_KEY, Date.now()),
-            markPrimaryRecovered: () => primaryFailures.delete(WEB_SEARCH_KEY),
+            ...buildRouterStoreBase(WEB_SEARCH_KEY, route, release),
             trafficType: 'search',
             onHit: () => {
               searchCounters.proxied += 1
               bump(WEB_SEARCH_KEY, token)
             },
             onSettle: (ok, detail, meta) => {
+              settled = true
               if (!ok) searchCounters.failed += 1
               searchLast = {
                 lastAt: startedAt,
@@ -1831,11 +1855,6 @@ export function apply(ctx: any, config?: ProxyConfig): void {
               }
               return verdict
             },
-            enableFallbackDirect: plainEnableFallbackDirect(config),
-            bypassAll: plainBypassAll(config),
-            retryAttempts: plainRetryAttempts(config),
-            retryBackoffBaseMs: plainRetryBackoffBaseMs(config),
-            onLeaseRelease: release,
           },
           () => original.call(this, request, signal),
         )
@@ -1843,7 +1862,21 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         release()
         throw error
       }
-      return Promise.resolve(searchResult).finally(release)
+      const settledPromise = Promise.resolve(searchResult).finally(release)
+      // If the search stayed direct via `bypassAll` or `decide === 'direct'` (or
+      // made no fetch at all), `routedFetch` never fires `onSettle`; record the
+      // settlement here so `searchLast` does not pair the new `lastAt` with an
+      // earlier call's status/error.
+      return settledPromise.then(
+        result => {
+          if (!settled) recordDirectSearchResult(result)
+          return result
+        },
+        error => {
+          if (!settled) recordDirectSearchError(error)
+          throw error
+        },
+      )
     }
     web.search = patched
     // Restore on dispose: `ctx.web` is a Cordis traceable proxy, so READING
@@ -1876,24 +1909,10 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         // counter rides inside the scope, so an abandoned stream still counts.
         // The claim keeps this dispatcher alive across a settings rebuild until
         // the scope either starts its request or ends without one.
-        const releasePrimary = claimDispatcher(route.dispatcher)
-        const releaseStandbys = (route.standbyDispatchers ?? []).map(s => claimDispatcher(s.dispatcher))
-        const release = () => {
-          releasePrimary()
-          for (const r of releaseStandbys) r()
-        }
+        const release = claimRouteDispatchers(route)
         return router.wrap(
           {
-            dispatcher: route.dispatcher,
-            standbyDispatchers: route.standbyDispatchers,
-            enableProxyFailover: route.enableProxyFailover,
-            failbackCooldownMs: 10_000,
-            isPrimaryFailed: () => {
-              const failedAt = primaryFailures.get(provider)
-              return failedAt !== undefined && Date.now() - failedAt < 10_000
-            },
-            markPrimaryFailed: () => primaryFailures.set(provider, Date.now()),
-            markPrimaryRecovered: () => primaryFailures.delete(provider),
+            ...buildRouterStoreBase(provider, route, release),
             // N24: model calls are the other half of the split, so the scope
             // says which one it carries. A rule that ever needs to treat search
             // differently can read it without a second router.
@@ -1901,11 +1920,6 @@ export function apply(ctx: any, config?: ProxyConfig): void {
             onHit: () => bump(provider, token),
             onSettle: settle(provider, token),
             decide: route.decide,
-            enableFallbackDirect: plainEnableFallbackDirect(config),
-            bypassAll: plainBypassAll(config),
-            retryAttempts: plainRetryAttempts(config),
-            retryBackoffBaseMs: plainRetryBackoffBaseMs(config),
-            onLeaseRelease: release,
           },
           next as () => AsyncIterable<unknown>,
         )
@@ -1940,10 +1954,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       if (searchDedicated !== undefined) {
         const dedicated = searchDedicated
         searchDedicated = undefined
-        await dedicated.dispatcher.close().catch(() => undefined)
-        for (const standby of dedicated.standbyDispatchers ?? []) {
-          await standby.dispatcher.close().catch(() => undefined)
-        }
+        await closeRouteDispatchers(dedicated)
       }
       // A generation retired by an earlier rebuild may still be waiting on a
       // stream that will now never finish: dispose is the end of the line, so

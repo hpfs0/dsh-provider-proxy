@@ -280,3 +280,77 @@ test('switching dedicated search preset clears primaryFailures cooldown', async 
     await standby.close()
   }
 })
+
+test('search bypassed to direct inside card scope updates searchLast ok/code instead of keeping prior failure', async () => {
+  const { createServer } = await import('node:http')
+  const deadServer = createServer()
+  await new Promise<void>(resolve => deadServer.listen(0, '127.0.0.1', () => resolve()))
+  const deadPort = (deadServer.address() as any).port
+  await new Promise<void>(resolve => deadServer.close(() => resolve()))
+
+  const targetServer = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{"sources":["direct-ok"]}')
+  })
+  await new Promise<void>(resolve => targetServer.listen(0, '127.0.0.1', () => resolve()))
+  const targetPort = (targetServer.address() as any).port
+
+  class DirectAwareWeb {
+    async search(req: { url?: string }) {
+      const res = await fetch(req.url ?? `http://127.0.0.1:${targetPort}/search`)
+      return { status: res.status, data: await res.json() }
+    }
+  }
+
+  try {
+    const disposers: any[] = []
+    const listeners: any[] = []
+    const web = asServiceProxy(new DirectAwareWeb())
+    const ctx: any = {
+      on: (event: string, fn: any) => {
+        listeners.push({ event, fn })
+        return () => {}
+      },
+      effect: (fn: any) => {
+        const d = fn()
+        if (typeof d === 'function') disposers.push(d)
+        return () => {}
+      },
+      logger: { info() {}, error() {}, warn() {} },
+      inject: (services: string[], cb: any) => {
+        if (services.includes('web')) cb({ web, effect: ctx.effect })
+        return () => {}
+      },
+      llm: { listProviders: () => [], listConfigurableProviders: () => [] },
+    }
+    const config: any = {
+      bypassAll: false,
+      localDirect: true,
+      providers: {
+        get: () => ({
+          'web-search': { enabled: true, protocol: 'http', host: '127.0.0.1', port: deadPort },
+        }),
+      },
+    }
+    apply(ctx, config)
+    await settle()
+
+    // First call hits dead proxy -> searchLast.ok === false
+    await assert.rejects(() => web.search({ url: 'http://search.invalid/api' }))
+    assert.equal(ctx.providerProxyState.search.ok, false)
+
+    // Second call goes direct via bypassAll inside the same card scope -> searchLast.ok must flip to true
+    config.bypassAll = true
+    const rebuild = listeners.find(l => l.event === 'loader/volatile-update')
+    await Promise.resolve(rebuild.fn())
+    await settle()
+
+    const outcome = await web.search({ url: `http://127.0.0.1:${targetPort}/search` })
+    assert.equal(outcome.status, 200)
+    assert.equal(ctx.providerProxyState.search.ok, true)
+    assert.equal(ctx.providerProxyState.search.code, '200')
+    for (const d of disposers) await d()
+  } finally {
+    await new Promise<void>(resolve => targetServer.close(() => resolve()))
+  }
+})

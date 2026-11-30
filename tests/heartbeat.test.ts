@@ -449,3 +449,86 @@ test('N23: /dsh-provider-proxy/providers endpoint exposes heartbeat state dictio
 
   await mockCtx.cleanup?.()
 })
+
+test('N23: reconfiguration clears stale unreachable state and ignores stale in-flight heartbeat probes', async () => {
+  let releaseProbe: (() => void) | undefined
+  const slowServer = createServer((_req, res) => {
+    releaseProbe = () => {
+      res.writeHead(503)
+      res.end('down')
+    }
+  })
+  await new Promise<void>(resolve => slowServer.listen(0, '127.0.0.1', () => resolve()))
+  const port = (slowServer.address() as any).port
+  const targetUrl = `http://127.0.0.1:${port}/health`
+
+  try {
+    const mockCtx: any = {
+      on(event: string, fn: Function) {
+        if (event === 'loader/volatile-update') mockCtx.onConfig = fn
+        return () => {}
+      },
+      emit: () => {},
+      effect: (fn: Function) => {
+        mockCtx.cleanup = fn()
+      },
+    }
+
+    let providersConfig: any = {
+      p1: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7890, testTarget: targetUrl },
+    }
+    const config = {
+      heartbeatEnabled: { get: () => true },
+      heartbeatInterval: { get: () => 300 },
+      heartbeatConsecutiveFails: { get: () => 1 },
+      localDirect: { get: () => true },
+      providers: { get: () => providersConfig },
+    }
+    apply(mockCtx, config as any)
+
+    mockCtx.providerProxyState.setHeartbeatState('p1', {
+      status: 'unreachable',
+      lastCheckAt: Date.now(),
+      latencyMs: 100,
+      fails: 2,
+      error: 'ECONNREFUSED',
+    })
+
+    // Reconfiguring the proxy endpoint clears the old proxy's unreachable state immediately.
+    providersConfig = {
+      p1: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7891, testTarget: targetUrl },
+    }
+    mockCtx.onConfig()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(
+      mockCtx.providerProxyState.heartbeat.p1,
+      undefined,
+      'changing endpoint must clear stale unreachable state',
+    )
+
+    // Start an in-flight heartbeat probe, then disable p1 before it completes.
+    const cyclePromise = mockCtx.providerProxyState.triggerHeartbeatCycle()
+    for (let i = 0; i < 40 && !releaseProbe; i++) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.ok(releaseProbe, 'heartbeat probe reached the target')
+
+    providersConfig = {
+      p1: { enabled: false, protocol: 'http', host: '127.0.0.1', port: 7891, testTarget: targetUrl },
+    }
+    mockCtx.onConfig()
+    await new Promise(resolve => setImmediate(resolve))
+
+    releaseProbe!()
+    await cyclePromise
+
+    assert.equal(
+      mockCtx.providerProxyState.heartbeat.p1,
+      undefined,
+      'stale in-flight probe must not resurrect heartbeat state for a disabled route',
+    )
+    await mockCtx.cleanup?.()
+  } finally {
+    await new Promise<void>(resolve => slowServer.close(() => resolve()))
+  }
+})

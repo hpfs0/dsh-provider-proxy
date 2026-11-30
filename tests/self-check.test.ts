@@ -1359,3 +1359,61 @@ test('the cooldown key covers proxyTls and proxyTlsRejectUnauthorized', async ()
   assert.notEqual(third.body.cached, true, 'toggling proxyTlsRejectUnauthorized must bypass the old cooldown cache')
 })
 
+test('self-check on disabled or direct-routed provider does not mutate heartbeat state', async () => {
+  const proxy = await startEchoProxy()
+  const directTarget = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{"ip":"127.0.0.1"}')
+  })
+  await new Promise<void>(resolve => directTarget.listen(0, '127.0.0.1', () => resolve()))
+  const directPort = (directTarget.address() as any).port
+  try {
+    const config: any = {
+      bypassAll: false,
+      providers: {
+        get: () => ({
+          disabledRoute: { enabled: false, protocol: 'http', host: '127.0.0.1', port: proxy.port },
+          directRoute: {
+            enabled: true,
+            protocol: 'http',
+            host: '127.0.0.1',
+            port: proxy.port,
+            testTarget: `http://127.0.0.1:${directPort}/ip`,
+          },
+        }),
+      },
+      testUrl: 'http://echo.invalid/ip',
+    }
+    const { routes, ctx } = mountHost(config)
+    ctx.providerProxyState.setHeartbeatState('directRoute', {
+      status: 'unreachable',
+      lastCheckAt: Date.now() - 1000,
+      latencyMs: 50,
+      fails: 2,
+      error: 'ECONNREFUSED',
+    })
+
+    const disabledRes = await selfCheck(routes, { provider: 'disabledRoute' })
+    assert.equal(disabledRes.body.ok, true)
+    assert.equal(
+      ctx.providerProxyState.heartbeat.disabledRoute,
+      undefined,
+      'disabled trial self-check must not seed heartbeat state',
+    )
+
+    config.bypassAll = true
+    await ctx.emit('loader/volatile-update', [['bypassAll']])
+    const directRes = await selfCheck(routes, { provider: 'directRoute' })
+    assert.equal(directRes.body.ok, true)
+    assert.equal(directRes.body.viaProxy, false)
+    assert.equal(
+      ctx.providerProxyState.heartbeat.directRoute?.status,
+      'unreachable',
+      'a direct self-check must not mark an unreachable proxy healthy',
+    )
+  } finally {
+    await proxy.close()
+    await new Promise<void>(resolve => directTarget.close(() => resolve()))
+  }
+})
+
