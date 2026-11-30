@@ -2181,10 +2181,13 @@ function renderPage(ctx: any): unknown {
    */
   const [passwordVisible, setPasswordVisible] = (React.useState ?? ((v: any) => [v, () => {}]))({})
   const [defaultPasswordVisible, setDefaultPasswordVisible] = (React.useState ?? ((v: any) => [v, () => {}]))(false)
+  const [profilePasswordVisible, setProfilePasswordVisible] = (React.useState ?? ((v: any) => [v, () => {}]))({})
   const togglePassword = (id: string): void =>
     setPasswordVisible((current: any) => ({ ...current, [id]: current[id] !== true }))
   const toggleDefaultPassword = (): void =>
     setDefaultPasswordVisible((current: boolean) => current !== true)
+  const toggleProfilePassword = (name: string): void =>
+    setProfilePasswordVisible((current: any) => ({ ...current, [name]: current[name] !== true }))
   const passwordToggle = (visible: boolean, onToggle: () => void): unknown =>
     h(
       'button',
@@ -2306,7 +2309,7 @@ function renderPage(ctx: any): unknown {
   ]
   const visibleMissing = missingFromCatalog.filter(id => dismissedMissing[id] !== true)
   const deleteMissingProvider = (id: string): void => {
-    const next = { ...configured }
+    const next = overlayDrafts(configured, draft)
     delete next[id]
     void enqueueWrite(() => writeConfig(ctx, [{ op: 'set', path: ['providers'], value: next }]))
       .then(() => setDismissedMissing((current: Record<string, boolean>) => ({ ...current, [id]: true })))
@@ -3105,6 +3108,24 @@ function renderPage(ctx: any): unknown {
     })
   }
 
+  /** Restore only `backupProfileIds` on linked presets so concurrent field edits survive rollback. */
+  const restoreLinkedProfileBackups = (
+    nextDraft: Record<string, any>,
+    linked: Map<string, { hadDraft: boolean; prevDraft?: unknown; nextIds: string[] }>,
+  ): void => {
+    for (const [presetName, change] of linked) {
+      const currentEntry = nextDraft[presetName]
+      if (!currentEntry || typeof currentEntry !== 'object') continue
+      if (currentEntry.backupProfileIds !== change.nextIds) continue
+      const prevIds = (change.prevDraft as { backupProfileIds?: unknown } | undefined)?.backupProfileIds
+      const nextEntry = { ...currentEntry }
+      if (!change.hadDraft || prevIds === undefined) delete nextEntry.backupProfileIds
+      else nextEntry.backupProfileIds = prevIds
+      if (Object.keys(nextEntry).length === 0) delete nextDraft[presetName]
+      else nextDraft[presetName] = nextEntry
+    }
+  }
+
   /** Rename one preset, carrying its fields and every binding with it. */
   const renameProfile = (from: string): void => {
     const to = String(renameDraft ?? '').trim()
@@ -3231,11 +3252,7 @@ function renderPage(ctx: any): unknown {
           } else if (nextDraft[from] === undefined || nextDraft[from] === null) {
             nextDraft[from] = prevFromDraft
           }
-          for (const [name, change] of prevOtherProfileBackups) {
-            if (nextDraft[name]?.backupProfileIds !== change.nextIds) continue
-            if (!change.hadDraft) delete nextDraft[name]
-            else nextDraft[name] = change.prevDraft
-          }
+          restoreLinkedProfileBackups(nextDraft, prevOtherProfileBackups)
           return nextDraft
         })
         if (prevRouteDrafts.size > 0) {
@@ -3391,11 +3408,7 @@ function renderPage(ctx: any): unknown {
           } else if (nextDraft[name] === undefined || nextDraft[name] === null) {
             nextDraft[name] = prevDeletedDraft
           }
-          for (const [presetName, change] of prevOtherProfileBackups) {
-            if (nextDraft[presetName]?.backupProfileIds !== change.nextIds) continue
-            if (!change.hadDraft) delete nextDraft[presetName]
-            else nextDraft[presetName] = change.prevDraft
-          }
+          restoreLinkedProfileBackups(nextDraft, prevOtherProfileBackups)
           return nextDraft
         })
         if (routeBackups.size > 0) {
@@ -4183,11 +4196,14 @@ function renderPage(ctx: any): unknown {
               h('input', {
                 className: styles.input,
                 style: { ...S.input, paddingRight: '36px' },
-                type: 'password',
+                type: profilePasswordVisible[entry.name] === true ? 'text' : 'password',
                 autoComplete: 'off',
                 value: entry.value.password,
                 onChange: (event: any) => bindProfile(entry.name, 'password')(event.target.value),
               }),
+              passwordToggle(profilePasswordVisible[entry.name] === true, () =>
+                toggleProfilePassword(entry.name),
+              ),
             ),
             t.passwordHintProxy,
             false,
@@ -4226,7 +4242,10 @@ function renderPage(ctx: any): unknown {
     typeof snapshot.value?.retryAttempts === 'number' ? snapshot.value.retryAttempts : 0
   const storedRetryBackoffBaseMs =
     typeof snapshot.value?.retryBackoffBaseMs === 'number' ? snapshot.value.retryBackoffBaseMs : 200
-  const storedBypassAll = snapshot.value?.bypassAll === true || state.bypassAll === true
+  const storedBypassAll =
+    typeof snapshot.value?.bypassAll === 'boolean'
+      ? snapshot.value.bypassAll
+      : state.bypassAll === true
   const storedHeartbeatEnabled = snapshot.value?.heartbeatEnabled === true
   const storedHeartbeatInterval = typeof snapshot.value?.heartbeatInterval === 'number' ? snapshot.value.heartbeatInterval : 300
   const storedHeartbeatConsecutiveFails = typeof snapshot.value?.heartbeatConsecutiveFails === 'number' ? snapshot.value.heartbeatConsecutiveFails : 2
@@ -4629,7 +4648,12 @@ function renderPage(ctx: any): unknown {
               min: 1,
               max: 10,
               value: globalHeartbeatConsecutiveFails,
-              onChange: (event: any) => bindGlobal('heartbeatConsecutiveFails')(Math.max(1, Math.min(10, parseInt(event.target.value, 10) || 2))),
+              onChange: (event: any) => {
+                const parsed = Number.parseInt(event.target.value, 10)
+                bindGlobal('heartbeatConsecutiveFails')(
+                  Number.isNaN(parsed) ? 2 : Math.max(1, Math.min(10, parsed)),
+                )
+              },
               'aria-label': t.heartbeatConsecutiveFails,
             }),
             h('span', { className: styles.hint, style: S.hint }, t.heartbeatConsecutiveFailsHint),
@@ -4773,8 +4797,10 @@ function renderPage(ctx: any): unknown {
             min: 0,
             max: 3,
             value: globalRetryAttempts,
-            onChange: (event: any) =>
-              bindGlobal('retryAttempts')(Math.max(0, Math.min(3, parseInt(event.target.value, 10) || 0))),
+            onChange: (event: any) => {
+              const parsed = Number.parseInt(event.target.value, 10)
+              bindGlobal('retryAttempts')(Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(3, parsed)))
+            },
             'aria-label': t.retryAttempts,
           }),
           h('span', { className: styles.hint, style: S.hint }, t.retryAttemptsHint),
@@ -4787,12 +4813,14 @@ function renderPage(ctx: any): unknown {
             className: styles.input,
             style: S.input,
             type: 'number',
-            min: 50,
+            min: 0,
             max: 5000,
             step: 50,
             value: globalRetryBackoffBaseMs,
-            onChange: (event: any) =>
-              bindGlobal('retryBackoffBaseMs')(Math.max(0, parseInt(event.target.value, 10) || 200)),
+            onChange: (event: any) => {
+              const parsed = Number.parseInt(event.target.value, 10)
+              bindGlobal('retryBackoffBaseMs')(Number.isNaN(parsed) ? 200 : Math.max(0, parsed))
+            },
             'aria-label': t.retryBackoffBaseMs,
           }),
           h('span', { className: styles.hint, style: S.hint }, t.retryBackoffBaseMsHint),
@@ -5888,7 +5916,23 @@ function renderPage(ctx: any): unknown {
 
   const resetHits = () => {
     globalThis.fetch?.('/dsh-provider-proxy/reset-hits', { method: 'POST' }).catch(() => {})
-    setState((current: any) => ({ ...current, hits: {}, search: undefined }))
+    setState((current: any) => ({
+      ...current,
+      hits: {},
+      search:
+        current.search === undefined
+          ? undefined
+          : {
+              ...current.search,
+              hits: 0,
+              proxied: 0,
+              direct: 0,
+              failed: 0,
+              lastAt: undefined,
+              ok: undefined,
+              code: undefined,
+            },
+    }))
   }
 
   const dashboardBar = h(

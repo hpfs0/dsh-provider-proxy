@@ -8944,3 +8944,216 @@ test('a refused preset rename rolls back tombstone and linked standby drafts on 
     restore()
   }
 })
+
+test('v1.4.2: retryBackoffBaseMs input accepts 0 without falling back to 200', async () => {
+  const { mod, restore } = loadBundle()
+  try {
+    const harness = mountPlugin(mod, {
+      value: { providers: {}, retryAttempts: 1, retryBackoffBaseMs: 200 },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    const backoffInputs = findInputsUnderLabel(render(), '退避基础延迟 (ms)')
+    assert.equal(backoffInputs.length, 1)
+    assert.equal(backoffInputs[0].props.min, 0)
+    backoffInputs[0].props.onChange({ target: { value: '0' } })
+    await writeSettle()
+
+    const write = harness.writes.at(-1)
+    assert.ok(write, 'changing retryBackoffBaseMs to 0 must persist')
+    assert.deepEqual(write.ops, [{ op: 'set', path: ['retryBackoffBaseMs'], value: 0 }])
+  } finally {
+    restore()
+  }
+})
+
+test('v1.4.2: resetHits preserves search split plan and blocked banner while clearing counters', async () => {
+  const { mod, restore } = loadBundle(async url => {
+    if (String(url).includes('/reset-hits')) return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        providers: [{ id: 'web-search', name: 'Web 搜索', live: true }],
+        hits: { 'web-search': 5 },
+        problems: {},
+        lastUse: {},
+        search: {
+          strategy: 'dedicated',
+          profileId: 'MissingPreset',
+          plan: 'blocked',
+          reason: 'missing-preset',
+          problem: '预设不存在',
+          hits: 5,
+          proxied: 0,
+          direct: 0,
+          failed: 5,
+        },
+      }),
+    }
+  })
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        providers: { 'web-search': { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7890 } },
+        searchProxyStrategy: 'dedicated',
+        searchProxyProfileId: 'MissingPreset',
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    const resetBtn = findButtons(render()).find(b => textsOf(b).includes('重置'))
+    assert.ok(resetBtn, 'reset button exists')
+    resetBtn.props.onClick()
+
+    const tree = render()
+    const allTexts = textsOf(tree).join(' ')
+    assert.ok(allTexts.includes('搜索被拒绝'), 'search badge must still show blocked after resetHits')
+    assert.ok(allTexts.includes('[搜索分流正在拒绝请求]'), 'blocked alert banner must remain visible')
+  } finally {
+    restore()
+  }
+})
+
+test('v1.4.2: refused preset rename preserves concurrent edits on linked preset', async () => {
+  const { mod, restore } = loadBundle()
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        providers: {},
+        proxyProfiles: {
+          A: { protocol: 'http', host: '127.0.0.1', port: 7891 },
+          B: {
+            protocol: 'http',
+            host: '127.0.0.1',
+            port: 7892,
+            enableProxyFailover: true,
+            backupProfileIds: ['A'],
+          },
+        },
+      },
+    })
+    harness.form.mutate = async ops => {
+      if (ops.some((op: any) => op.path?.[0] === 'proxyProfiles' && op.path.length === 1)) {
+        throw new Error('revision conflict')
+      }
+    }
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    // Trigger rename A -> A2 (debounced 300ms, will fail)
+    findButtons(profileManagerOf(render())).find(b => textsOf(b).includes('重命名')).props.onClick()
+    findInputsByPlaceholder(profileManagerOf(render()), '该代理预设的新名称：')[0]
+      .props.onChange({ target: { value: 'A2' } })
+    findButtons(profileManagerOf(render())).find(b => textsOf(b).includes('保存名称')).props.onClick()
+
+    // Before rename flushes/fails, edit B's host in the preset card.
+    const hostInputs = findInputsUnderLabel(profileManagerOf(render()), 'IP / 主机')
+    assert.equal(hostInputs.length, 2)
+    hostInputs[1].props.onChange({ target: { value: '10.9.9.9' } })
+
+    await writeSettle()
+
+    const afterHosts = findInputsUnderLabel(profileManagerOf(render()), 'IP / 主机')
+    assert.equal(afterHosts[1].props.value, '10.9.9.9', 'concurrent edit on linked preset must survive rollback')
+  } finally {
+    restore()
+  }
+})
+
+test('v1.4.2: preset card supports password reveal toggle and deleteMissingProvider keeps drafts', async () => {
+  const { mod, restore } = loadBundle(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      providers: [{ id: 'openai', name: 'OpenAI', live: true }],
+      llmAvailable: true,
+    }),
+  }))
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        providers: {
+          openai: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7890 },
+          vanished: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7891 },
+        },
+        proxyProfiles: {
+          HK: { protocol: 'http', host: '127.0.0.1', port: 7892, username: 'u', password: 'secret' },
+        },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    // 1. Preset card password reveal toggle
+    const presetPwdInputsBefore = findInputsUnderLabel(profileManagerOf(render()), '密码')
+    assert.equal(presetPwdInputsBefore.length, 1)
+    assert.equal(presetPwdInputsBefore[0].props.type, 'password')
+    const revealBtn = findButtons(profileManagerOf(render())).find(b => b.props['aria-label'] === '显示')
+    assert.ok(revealBtn, 'preset card must render a password reveal toggle')
+    revealBtn.props.onClick()
+    const presetPwdInputsAfter = findInputsUnderLabel(profileManagerOf(render()), '密码')
+    assert.equal(presetPwdInputsAfter[0].props.type, 'text')
+
+    // 2. Edit openai (pending draft) and immediately delete vanished missing provider
+    findInputsUnderLabel(cardFor(render(), 'openai'), '端口')[0].props.onChange({ target: { value: '9000' } })
+    const sections: any[] = []
+    const collectSections = (node: any): void => {
+      if (node === null || node === undefined || typeof node !== 'object') return
+      if (Array.isArray(node)) { node.forEach(collectSections); return }
+      if (node.type === 'section') sections.push(node)
+      if (node.children) collectSections(node.children)
+    }
+    collectSections(render())
+    const missingCard = sections.find(s => s.props?.['data-missing-provider'] === 'vanished')
+    assert.ok(missingCard, 'missing card for vanished exists')
+    findButtons(missingCard).find(b => textsOf(b).includes('删除')).props.onClick()
+    await writeSettle()
+
+    const setProvidersWrite = harness.writes.find(
+      w => w.ops.length === 1 && w.ops[0].path.join('.') === 'providers',
+    )
+    assert.ok(setProvidersWrite, 'deleteMissingProvider wrote providers')
+    assert.equal(
+      setProvidersWrite.ops[0].value.openai.port,
+      9000,
+      'deleteMissingProvider must merge pending drafts instead of overwriting with stale snapshot',
+    )
+    assert.equal(setProvidersWrite.ops[0].value.vanished, undefined)
+  } finally {
+    restore()
+  }
+})
+
+test('v1.4.2: explicit snapshot bypassAll=false takes precedence over stale catalog bypassAll=true', async () => {
+  const { mod, restore } = loadBundle(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      providers: [{ id: 'openai', name: 'OpenAI', live: true }],
+      bypassAll: true,
+    }),
+  }))
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        bypassAll: false,
+        providers: {
+          openai: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7890 },
+        },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    const tree = render()
+    assert.ok(
+      !textsOf(tree).join(' ').includes('[紧急旁路激活中]'),
+      'explicit false in snapshot must not be overridden by stale polled bypassAll=true',
+    )
+  } finally {
+    restore()
+  }
+})
