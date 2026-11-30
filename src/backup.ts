@@ -33,14 +33,14 @@
  * export is the default the page offers.
  */
 
-// Type-only, so nothing is pulled in at run time. This matters: the browser
-// bundle imports this module too, and `config.ts` requires `node:module` to
-// resolve schemastery, which esbuild refuses to bundle for the browser.
-import type {
-  DefaultProxyValue,
-  Protocol,
-  ProviderProxyRouteValue,
-} from './config.js'
+import {
+  DEFAULT_TEST_URL,
+  PROTOCOLS,
+  normalizeHeartbeatConfig,
+  type DefaultProxyValue,
+  type Protocol,
+  type ProviderProxyRouteValue,
+} from './schema-defaults.js'
 import {
   DEFAULT_SEARCH_PROXY_STRATEGY,
   SEARCH_PROXY_STRATEGIES,
@@ -49,9 +49,6 @@ import {
 } from './search-split.js'
 import { proxyHostProblem } from './proxy-address.js'
 import { uniqueBackupProfileIds } from './backup-profile-ids.js'
-
-/** Mirrors `PROTOCOLS` in config.ts; kept here so the browser never loads it. */
-const PROTOCOLS: readonly Protocol[] = ['http', 'https', 'socks5']
 
 /**
  * The document version this build WRITES.
@@ -135,34 +132,7 @@ export interface BackupSource {
 }
 
 /** Mirrors the schema default, so an empty export is still self-explanatory. */
-const FALLBACK_TEST_URL = 'https://api.ipify.org?format=json'
-
-/**
- * Schema defaults for the heartbeat trio (N23).
- *
- * A local copy for the same bundling reason as `normalizeEndpoint`:
- * `config.ts` needs `node:module`, which cannot be bundled for the browser.
- * `tests/backup.test.ts` asserts this copy still agrees with
- * `normalizeHeartbeatConfig`, so a drift is a failing test rather than a backup
- * that quietly differs from the settings it describes.
- */
-function normalizeHeartbeat(raw: {
-  heartbeatEnabled?: boolean
-  heartbeatInterval?: number
-  heartbeatConsecutiveFails?: number
-}): { heartbeatEnabled: boolean; heartbeatInterval: number; heartbeatConsecutiveFails: number } {
-  const intervalRaw = Number(raw.heartbeatInterval)
-  const failsRaw = Number(raw.heartbeatConsecutiveFails)
-  return {
-    // Strict `true`: a string "true" from a hand-edited file must not arm the
-    // background prober.
-    heartbeatEnabled: raw.heartbeatEnabled === true,
-    heartbeatInterval:
-      Number.isFinite(intervalRaw) && intervalRaw >= 10 ? Math.floor(intervalRaw) : 300,
-    heartbeatConsecutiveFails:
-      Number.isFinite(failsRaw) && failsRaw >= 1 ? Math.floor(failsRaw) : 2,
-  }
-}
+const FALLBACK_TEST_URL = DEFAULT_TEST_URL
 
 /**
  * Schema defaults for one raw route, WITHOUT enforcing endpoint completeness.
@@ -263,7 +233,7 @@ export function buildBackup(
       typeof source.testUrl === 'string' && source.testUrl.trim().length > 0
         ? source.testUrl
         : FALLBACK_TEST_URL,
-    ...normalizeHeartbeat(source),
+    ...normalizeHeartbeatConfig(source),
     searchProxyStrategy: split.searchProxyStrategy,
     searchProxyProfileId: split.searchProxyProfileId,
     enableFallbackDirect: source.enableFallbackDirect === true,
@@ -480,7 +450,7 @@ export function parseBackup(text: string): BackupParseResult {
     searchProxyStrategy: root.searchProxyStrategy,
     searchProxyProfileId: root.searchProxyProfileId,
   })
-  const heartbeat = normalizeHeartbeat({
+  const heartbeat = normalizeHeartbeatConfig({
     heartbeatEnabled: root.heartbeatEnabled as boolean | undefined,
     heartbeatInterval: root.heartbeatInterval as number | undefined,
     heartbeatConsecutiveFails: root.heartbeatConsecutiveFails as number | undefined,

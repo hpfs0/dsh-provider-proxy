@@ -28,11 +28,14 @@ import {
   type RouteState,
 } from './proxy-table.js'
 import {
-  normalizeDefaultProxy,
+  DEFAULT_TEST_URL,
   normalizeHeartbeatConfig,
+  normalizeRetryAttempts,
+  normalizeRetryBackoffBaseMs,
   type DefaultProxyValue,
   type ProviderProxyRouteValue,
-} from './config.js'
+} from './schema-defaults.js'
+import { normalizeDefaultProxy } from './config.js'
 import { detectProxyEnv } from './proxy-env.js'
 import { effectiveRoute, type ProfileMap } from './presets.js'
 import {
@@ -201,15 +204,11 @@ function plainEnableFallbackDirect(config: ProxyConfig | undefined): boolean {
 }
 
 function plainRetryAttempts(config: ProxyConfig | undefined): number {
-  const val = fiberNumber(config?.retryAttempts)
-  if (val === undefined || Number.isNaN(val)) return 0
-  return Math.max(0, Math.min(3, Math.floor(val)))
+  return normalizeRetryAttempts(fiberValue(config?.retryAttempts))
 }
 
 function plainRetryBackoffBaseMs(config: ProxyConfig | undefined): number {
-  const val = fiberNumber(config?.retryBackoffBaseMs)
-  if (val === undefined || Number.isNaN(val) || val < 0) return 200
-  return Math.floor(val)
+  return normalizeRetryBackoffBaseMs(fiberValue(config?.retryBackoffBaseMs))
 }
 
 /**
@@ -560,8 +559,6 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     }
   }
 
-  /** Where the self-check sends its request; overridable so a blocked echo host can be replaced. */
-  const DEFAULT_TEST_URL = 'https://api.ipify.org?format=json'
   /** How many `testUrl` candidates one check may walk. Bounds the outbound cost. */
   const MAX_TEST_TARGETS = 5
   const TEST_TIMEOUT_MS = 10_000

@@ -19,6 +19,15 @@
 
 import { createRequire } from 'node:module'
 
+import {
+  DEFAULT_TEST_URL,
+  PROTOCOLS,
+  normalizeHeartbeatConfig,
+  type DefaultProxyValue,
+  type HeartbeatConfig,
+  type Protocol,
+  type ProviderProxyRouteValue,
+} from './schema-defaults.js'
 import { proxyHostProblem } from './proxy-address.js'
 import { uniqueBackupProfileIds } from './backup-profile-ids.js'
 import { normalizeHostRulesText } from './host-rules.js'
@@ -87,9 +96,8 @@ function stepMin<T extends { step?: (n: number) => T; min?: (n: number) => T }>(
   return out
 }
 
-/** Supported forward-proxy transports. */
-export const PROTOCOLS = ['http', 'https', 'socks5'] as const
-export type Protocol = (typeof PROTOCOLS)[number]
+/** Supported forward-proxy transports (re-exported from schema-defaults). */
+export { PROTOCOLS, type Protocol } from './schema-defaults.js'
 
 /**
  * The shared endpoint a route may opt into with `useDefault`.
@@ -220,7 +228,7 @@ export const Config = z.object({
    * Volatile, so a settings write does not remount the plugin; the default is an
    * IP echo service, which lets the check report the exit address.
    */
-  testUrl: vol(z.string().default('https://api.ipify.org?format=json')),
+  testUrl: vol(z.string().default(DEFAULT_TEST_URL)),
   /**
    * Whether periodic background heartbeat monitoring is enabled.
    * Off by default to respect zero unsolicited traffic principle.
@@ -262,36 +270,13 @@ export const Config = z.object({
   retryBackoffBaseMs: vol(z.number().default(200)),
 })
 
-export interface ProviderProxyRouteValue {
-  enabled: boolean
-  profileId: string
-  useDefault: boolean
-  protocol: Protocol
-  host: string
-  port: number
-  username: string
-  password: string
-  proxyTls: boolean
-  proxyTlsRejectUnauthorized: boolean
-  onlyHosts: string
-  bypassHosts: string
-  testTarget: string
-  backupProfileIds: string[]
-  enableProxyFailover: boolean
-}
-
-/** The normalized shared endpoint; see {@link DefaultProxy}. */
-export interface DefaultProxyValue {
-  protocol: Protocol
-  host: string
-  port: number
-  username: string
-  password: string
-  proxyTls: boolean
-  proxyTlsRejectUnauthorized: boolean
-  backupProfileIds: string[]
-  enableProxyFailover: boolean
-}
+export {
+  DEFAULT_TEST_URL,
+  normalizeHeartbeatConfig,
+  type DefaultProxyValue,
+  type HeartbeatConfig,
+  type ProviderProxyRouteValue,
+} from './schema-defaults.js'
 
 export interface ConfigShape {
   providers: { readonly [provider: string]: ProviderProxyRouteValue }
@@ -308,29 +293,6 @@ export interface ConfigShape {
   searchProxyProfileId: string
   retryAttempts: number
   retryBackoffBaseMs: number
-}
-
-export interface HeartbeatConfig {
-  heartbeatEnabled: boolean
-  heartbeatInterval: number
-  heartbeatConsecutiveFails: number
-}
-
-/**
- * Normalize heartbeat configuration.
- * Bounds interval to minimum 10s (default 300s) and consecutive fails to minimum 1 (default 2).
- */
-export function normalizeHeartbeatConfig(raw?: Partial<HeartbeatConfig>): HeartbeatConfig {
-  const enabled = raw?.heartbeatEnabled === true
-  const intervalRaw = Number(raw?.heartbeatInterval)
-  const interval = Number.isFinite(intervalRaw) && intervalRaw >= 10 ? Math.floor(intervalRaw) : 300
-  const failsRaw = Number(raw?.heartbeatConsecutiveFails)
-  const fails = Number.isFinite(failsRaw) && failsRaw >= 1 ? Math.floor(failsRaw) : 2
-  return {
-    heartbeatEnabled: enabled,
-    heartbeatInterval: interval,
-    heartbeatConsecutiveFails: fails,
-  }
 }
 
 /** Read a schemastery-parsed object's plain value, whichever shape it takes. */

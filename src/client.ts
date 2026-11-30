@@ -60,39 +60,13 @@ import {
   type SearchProxyStrategy,
 } from './search-split.js'
 
-type Protocol = 'http' | 'https' | 'socks5'
-
-type RouteValue = {
-  enabled: boolean
-  /** Non-empty binds the route's transport fields to one named preset. */
-  profileId: string
-  useDefault: boolean
-  protocol: Protocol
-  host: string
-  port: number
-  username: string
-  password: string
-  proxyTls: boolean
-  proxyTlsRejectUnauthorized: boolean
-  onlyHosts: string
-  bypassHosts: string
-  testTarget: string
-  backupProfileIds: string[]
-  enableProxyFailover: boolean
-}
-
-/** One named preset, as the page holds it. */
-type ProfileValue = {
-  protocol: Protocol
-  host: string
-  port: number
-  username: string
-  password: string
-  proxyTls: boolean
-  proxyTlsRejectUnauthorized: boolean
-  backupProfileIds: string[]
-  enableProxyFailover: boolean
-}
+import {
+  DEFAULT_TEST_URL,
+  PROTOCOLS,
+  type DefaultProxyValue as ProfileValue,
+  type Protocol,
+  type ProviderProxyRouteValue as RouteValue,
+} from './schema-defaults.js'
 
 /** The provider rows we know about, and which of them are actually live. */
 type ProviderRow = { id: string; name: string; live: boolean }
@@ -122,8 +96,6 @@ function react(): any {
   }
   return ReactCache
 }
-
-const PROTOCOLS: Protocol[] = ['http', 'https', 'socks5']
 
 /** Our own settings namespace; the profile entry id created by the bundle patch. */
 const NAMESPACE = 'provider-proxy'
@@ -452,8 +424,6 @@ const TEST_PATH = '/dsh-provider-proxy/test'
  */
 const LATENCY_FAST_MS = 500
 const LATENCY_SLOW_MS = 1500
-/** The schema default for `testUrl`; also what "Restore default" writes. */
-const DEFAULT_TEST_URL = 'https://api.ipify.org?format=json'
 const MAX_TEST_URLS = 5
 
 function latencyColor(ms: unknown): string {
