@@ -30,6 +30,9 @@ Thumbs.db
 # current task. Local-only working context, not part of the plugin or its docs.
 .trae/
 
+# Local CodeGraph index database and daemon runtime files.
+.codegraph/
+
 # Logs and caches
 *.log
 npm-debug.log*
