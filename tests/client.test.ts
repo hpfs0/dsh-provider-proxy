@@ -9416,6 +9416,8 @@ test('N30: ARIA invariants and EN/ZH dictionary parity hold for v1.5.0 routing a
 
     // Check global breaker inputs all have aria-label + aria-describedby pointing to live ids
     const gBlock = globalBlockOf(tree)
+    const globalText = textsOf(gBlock).join(' ')
+    assert.ok(!/\(N\d+\)/.test(globalText), 'global settings titles must not expose internal (Nxx) tags')
     for (const label of ['连续失败阈值', '冷却时间 (秒)', '滑动窗口样本数', '错误率熔断阈值 (%)']) {
       const inp = findInputsUnderLabel(gBlock, label)[0]
       assert.ok(inp, `breaker input ${label} exists`)
