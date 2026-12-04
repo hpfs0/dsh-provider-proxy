@@ -31,7 +31,8 @@
 | v1.3.1 | 观察期补丁 | 前三版现场反馈 | patch | 2026-12-16 | 2026-12-18（五，备用） |
 | **v1.4.0** | High Availability & Failover | N26、N29、Schema v4、Failover 继承与 UI 修复 | minor：备份 v4 + HA 行为变化 | 见发布说明 | 见发布说明 |
 | **v1.4.1** | Audit & Security Fixes | #1、审查 7 项、#2 peer 范围 | patch：5xx 重试仅限幂等 | 见发布说明 | 2026-11-27（已发布） |
-| **v1.4.2** | Stability Fixes & Maintainability Refactor | 跨 realm Request、重试/流/心跳/搜索/UI 缺陷修复与模块化重构 | patch：Schema v4 不变 | 见发布说明 | 2026-11-30（待发布） |
+| **v1.4.2** | Stability Fixes & Maintainability Refactor | 跨 realm Request、重试/流/心跳/搜索/UI 缺陷修复与模块化重构 | patch：Schema v4 不变 | 见发布说明 | 2026-11-30（已发布） |
+| **v1.5.0** | HA Part 2: Latency-Aware Routing & Circuit Breaker | N27、N28、N30（Schema v5、ARIA 治理与测试封顶） | minor：备份 v5 + 调度与熔断行为 | 见发布说明 | 见发布说明 |
 
 版本号理由：
 

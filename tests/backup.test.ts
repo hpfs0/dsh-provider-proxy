@@ -82,18 +82,27 @@ const SOURCE = {
   enableFallbackDirect: true,
   retryAttempts: 2,
   retryBackoffBaseMs: 300,
+  poolRoutingPolicy: 'lowest-latency',
+  breaker: {
+    threshold: 4,
+    cooldownMs: 45_000,
+    sampleSize: 8,
+    errorRatePct: 60,
+  },
 }
 
 test('N17: an export carries every field the restore needs', () => {
   const document = buildBackup(SOURCE, { includePasswords: true, now: new Date('2026-10-27T08:00:00Z') })
   assert.equal(document.version, BACKUP_VERSION)
-  assert.equal(document.version, 4)
+  assert.equal(document.version, 5)
   assert.equal(document.exportedAt, '2026-10-27T08:00:00.000Z')
   assert.equal(document.localDirect, false)
   assert.equal(document.testUrl, 'https://echo.example/ip')
   assert.equal(document.enableFallbackDirect, true)
   assert.equal(document.retryAttempts, 2)
   assert.equal(document.retryBackoffBaseMs, 300)
+  assert.equal(document.poolRoutingPolicy, 'lowest-latency')
+  assert.deepEqual(document.breaker, SOURCE.breaker)
   assert.deepEqual(Object.keys(document.providers).sort(), ['old-style', 'openai', 'sensenova'])
   assert.deepEqual(document.proxyProfiles['HK-Proxy'], SOURCE.proxyProfiles['HK-Proxy'])
   assert.deepEqual(document.proxyProfiles['TLS-Pool'], SOURCE.proxyProfiles['TLS-Pool'])
@@ -158,16 +167,25 @@ test('N17: an export round-trips through parseBackup unchanged', () => {
   assert.deepEqual(parsed.document, document)
 })
 
-test('P4-a: schema v4 carries HA active-standby and smart retry fields', () => {
+test('P4-a: schema v4/v5 carries HA active-standby, smart retry, routing policy and breaker fields', () => {
   const document = buildBackup({ providers: {} }, { includePasswords: true })
-  assert.equal(BACKUP_VERSION, 4)
-  assert.equal(document.version, 4)
+  assert.equal(BACKUP_VERSION, 5)
+  assert.equal(document.version, 5)
   assert.equal(document.enableFallbackDirect, false)
   assert.equal(document.retryAttempts, 0)
   assert.equal(document.retryBackoffBaseMs, 200)
+  assert.equal(document.poolRoutingPolicy, 'priority')
+  assert.deepEqual(document.breaker, {
+    threshold: 5,
+    cooldownMs: 30_000,
+    sampleSize: 6,
+    errorRatePct: 50,
+  })
   assert.equal(JSON.stringify(document).includes('enableFallbackDirect'), true)
   assert.equal(JSON.stringify(document).includes('retryAttempts'), true)
   assert.equal(JSON.stringify(document).includes('retryBackoffBaseMs'), true)
+  assert.equal(JSON.stringify(document).includes('poolRoutingPolicy'), true)
+  assert.equal(JSON.stringify(document).includes('breaker'), true)
 
   const parsed = parseBackup(JSON.stringify(document))
   assert.equal(parsed.ok, true)
@@ -175,6 +193,8 @@ test('P4-a: schema v4 carries HA active-standby and smart retry fields', () => {
   assert.equal(parsed.document.enableFallbackDirect, false)
   assert.equal(parsed.document.retryAttempts, 0)
   assert.equal(parsed.document.retryBackoffBaseMs, 200)
+  assert.equal(parsed.document.poolRoutingPolicy, 'priority')
+  assert.deepEqual(parsed.document.breaker, document.breaker)
   assert.deepEqual(parsed.document, document)
 })
 
@@ -532,6 +552,8 @@ test('N17: a restore writes every top-level section in one operation list', () =
       ['enableFallbackDirect'],
       ['retryAttempts'],
       ['retryBackoffBaseMs'],
+      ['poolRoutingPolicy'],
+      ['breaker'],
     ],
   )
   // Dictionaries are written WHOLE: a per-key write could only add entries, so a
@@ -539,8 +561,19 @@ test('N17: a restore writes every top-level section in one operation list', () =
   assert.deepEqual(Object.keys(ops[1].value), ['HK-Proxy', 'TLS-Pool'])
   assert.deepEqual(
     ops.slice(5).map(op => op.value),
-    [true, 900, 3, 'dedicated', 'TLS-Pool', true, 2, 300],
-    'and the 1.1.0/1.3.0/1.4.0 values are the ones the file carried',
+    [
+      true,
+      900,
+      3,
+      'dedicated',
+      'TLS-Pool',
+      true,
+      2,
+      300,
+      'lowest-latency',
+      { threshold: 4, cooldownMs: 45_000, sampleSize: 8, errorRatePct: 60 },
+    ],
+    'and the 1.1.0/1.3.0/1.4.0/1.5.0 values are the ones the file carried',
   )
 })
 
@@ -691,4 +724,169 @@ test('N17: the backup defaults agree with the settings schema', () => {
   )
   assert.equal(clamped.heartbeatInterval, 300)
   assert.equal(clamped.heartbeatConsecutiveFails, 2)
+  assert.equal(read(defaults.poolRoutingPolicy), 'priority')
+  assert.deepEqual(read(defaults.breaker), {
+    threshold: 5,
+    cooldownMs: 30_000,
+    sampleSize: 6,
+    errorRatePct: 50,
+  })
+})
+
+test('N30: schema v5 import matrix upgrades 0.8.0, v1, v2, v3, v4 cleanly without losing fields', () => {
+  const matrix = {
+    '0.8.0': {
+      providers: { a: { enabled: true, useDefault: true } },
+      defaultProxy: { host: '127.0.0.1', port: 7890 },
+    },
+    v1: {
+      version: 1,
+      providers: { a: { enabled: true, profileId: 'HK' } },
+      proxyProfiles: { HK: { host: '127.0.0.1', port: 7891, proxyTls: true } },
+      defaultProxy: { host: '127.0.0.1', port: 7890 },
+    },
+    v2: {
+      version: 2,
+      providers: { a: { enabled: true } },
+      proxyProfiles: {},
+      defaultProxy: {},
+      heartbeatEnabled: true,
+      searchProxyStrategy: 'direct',
+    },
+    v3: {
+      version: 3,
+      providers: { a: { enabled: true } },
+      proxyProfiles: {},
+      defaultProxy: {},
+      enableFallbackDirect: true,
+    },
+    v4: {
+      version: 4,
+      providers: {
+        a: { enabled: true, backupProfileIds: ['HK'], enableProxyFailover: true },
+      },
+      proxyProfiles: { HK: { host: '127.0.0.1', port: 7891 } },
+      defaultProxy: {},
+      enableFallbackDirect: true,
+      retryAttempts: 3,
+      retryBackoffBaseMs: 400,
+    },
+  }
+
+  for (const [label, doc] of Object.entries(matrix)) {
+    const parsed = parseBackup(JSON.stringify(doc))
+    assert.equal(parsed.ok, true, `${label} must import cleanly`)
+    if (!parsed.ok) continue
+    assert.equal(parsed.document.version, 5, `${label} upgrades in memory to v5`)
+    assert.equal(parsed.document.poolRoutingPolicy, 'priority', `${label} defaults poolRoutingPolicy`)
+    assert.deepEqual(
+      parsed.document.breaker,
+      { threshold: 5, cooldownMs: 30_000, sampleSize: 6, errorRatePct: 50 },
+      `${label} defaults breaker`,
+    )
+    const roundTripped = parseBackup(JSON.stringify(buildBackup(parsed.document, { includePasswords: true })))
+    assert.equal(roundTripped.ok, true, `${label} round-trips after upgrade`)
+  }
+
+  const v4Parsed = parseBackup(JSON.stringify(matrix.v4))
+  assert.equal(v4Parsed.ok, true)
+  if (v4Parsed.ok) {
+    assert.deepEqual(v4Parsed.document.providers.a.backupProfileIds, ['HK'])
+    assert.equal(v4Parsed.document.providers.a.enableProxyFailover, true)
+    assert.equal(v4Parsed.document.retryAttempts, 3)
+    assert.equal(v4Parsed.document.retryBackoffBaseMs, 400)
+    assert.equal(v4Parsed.document.enableFallbackDirect, true)
+  }
+})
+
+test('N30: hand-crafted v5 file with poolRoutingPolicy and breaker overrides imports and round-trips', () => {
+  const handCraftedV5 = {
+    version: 5,
+    exportedAt: '2026-12-04T06:00:00.000Z',
+    providers: {
+      openai: {
+        enabled: true,
+        profileId: 'Fast-1',
+        backupProfileIds: ['Fast-2'],
+        enableProxyFailover: true,
+      },
+    },
+    proxyProfiles: {
+      'Fast-1': {
+        protocol: 'http',
+        host: '10.0.0.1',
+        port: 7891,
+        username: 'u1',
+        password: 'p1',
+        breaker: { threshold: 3, cooldownMs: 15_000, sampleSize: 5, errorRatePct: 40 },
+      },
+      'Fast-2': {
+        protocol: 'socks5',
+        host: '10.0.0.2',
+        port: 1080,
+      },
+    },
+    defaultProxy: { protocol: 'http', host: '127.0.0.1', port: 7890 },
+    localDirect: true,
+    testUrl: 'https://echo.example/ip',
+    heartbeatEnabled: true,
+    heartbeatInterval: 300,
+    heartbeatConsecutiveFails: 2,
+    searchProxyStrategy: 'inherit',
+    searchProxyProfileId: '',
+    enableFallbackDirect: false,
+    retryAttempts: 1,
+    retryBackoffBaseMs: 250,
+    poolRoutingPolicy: 'round-robin',
+    breaker: { threshold: 6, cooldownMs: 45_000, sampleSize: 8, errorRatePct: 60 },
+  }
+
+  const parsed = parseBackup(JSON.stringify(handCraftedV5))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  assert.equal(parsed.document.version, 5)
+  assert.equal(parsed.document.poolRoutingPolicy, 'round-robin')
+  assert.deepEqual(parsed.document.breaker, {
+    threshold: 6,
+    cooldownMs: 45_000,
+    sampleSize: 8,
+    errorRatePct: 60,
+  })
+  assert.deepEqual(parsed.document.proxyProfiles['Fast-1'].breaker, {
+    threshold: 3,
+    cooldownMs: 15_000,
+    sampleSize: 5,
+    errorRatePct: 40,
+  })
+
+  // Redacted export strips passwords while preserving v5 fields intact
+  const redacted = buildBackup(parsed.document, { includePasswords: false })
+  assert.equal(redacted.proxyProfiles['Fast-1'].password, '')
+  assert.equal(JSON.stringify(redacted).includes('p1'), false)
+  assert.equal(redacted.poolRoutingPolicy, 'round-robin')
+  assert.deepEqual(redacted.breaker, parsed.document.breaker)
+})
+
+test('N30: rejection matrix refuses version > 5, float version, invalid poolRoutingPolicy, and invalid breaker', () => {
+  const invalidCases = [
+    { version: 6, providers: {} },
+    { version: 1.5, providers: {} },
+    { version: 0, providers: {} },
+    { version: 5, providers: {}, poolRoutingPolicy: 'magic-policy' },
+    { version: 5, providers: {}, poolRoutingPolicy: 'priority ' },
+    { version: 5, providers: {}, poolRoutingPolicy: 123 },
+    { version: 5, providers: {}, breaker: 'invalid' },
+    { version: 5, providers: {}, breaker: { threshold: 0 } },
+    { version: 5, providers: {}, breaker: { threshold: 2.5 } },
+    { version: 5, providers: {}, breaker: { cooldownMs: -10 } },
+    { version: 5, providers: {}, breaker: { sampleSize: 0 } },
+    { version: 5, providers: {}, breaker: { errorRatePct: 101 } },
+    { version: 5, providers: {}, breaker: { errorRatePct: -1 } },
+    { version: 5, proxyProfiles: { p: { breaker: { threshold: '5' } } } },
+  ]
+  for (const item of invalidCases) {
+    const res = parseBackup(JSON.stringify(item))
+    assert.equal(res.ok, false, `must refuse invalid v5 payload: ${JSON.stringify(item)}`)
+    if (!res.ok) assert.ok(res.error.length > 0)
+  }
 })

@@ -19,6 +19,9 @@
  * - 1.4.0 files are `version: 4` and add HA active-standby failover fields
  *   (`backupProfileIds`, `enableProxyFailover` per-endpoint) and request
  *   retry policies (`retryAttempts`, `retryBackoffBaseMs` globally).
+ * - 1.5.0 files are `version: 5` and add multi-node latency-aware routing
+ *   (`poolRoutingPolicy` globally) and circuit breaker thresholds (`breaker`
+ *   globally and optionally per-endpoint).
  *
  * A missing section is filled with the CURRENT schema default, because a restore
  * REPLACES the whole configuration: leaving a hidden 1.1.0 setting at whatever
@@ -35,9 +38,14 @@
 
 import {
   DEFAULT_TEST_URL,
+  POOL_ROUTING_POLICIES,
   PROTOCOLS,
+  normalizeBreakerConfig,
   normalizeHeartbeatConfig,
+  normalizePoolRoutingPolicy,
+  type BreakerConfig,
   type DefaultProxyValue,
+  type PoolRoutingPolicy,
   type Protocol,
   type ProviderProxyRouteValue,
 } from './schema-defaults.js'
@@ -57,7 +65,7 @@ import { uniqueBackupProfileIds } from './backup-profile-ids.js'
  * what "current" means — the classic way a round-trip test passes while a real
  * export/import pair silently loses a field.
  */
-export const BACKUP_VERSION = 4
+export const BACKUP_VERSION = 5
 
 /** The newest version this build can WRITE; anything above it is refused. */
 const MAX_SUPPORTED_VERSION = BACKUP_VERSION
@@ -84,6 +92,7 @@ function normalizeEndpoint(raw: Partial<DefaultProxyValue> | undefined): Default
     proxyTlsRejectUnauthorized: value.proxyTlsRejectUnauthorized !== false,
     backupProfileIds,
     enableProxyFailover: value.enableProxyFailover === true,
+    ...(value.breaker !== undefined ? { breaker: normalizeBreakerConfig(value.breaker) } : {}),
   }
 }
 
@@ -109,6 +118,10 @@ export interface BackupDocument {
   retryAttempts: number
   /** 1.4.0 — request retry backoff base in ms (N29). */
   retryBackoffBaseMs: number
+  /** 1.5.0 — multi-node routing policy (N27). */
+  poolRoutingPolicy: PoolRoutingPolicy
+  /** 1.5.0 — per-endpoint circuit breaker thresholds & cooldown (N28). */
+  breaker: BreakerConfig
 }
 
 /** What the page holds, as far as export is concerned. */
@@ -129,6 +142,9 @@ export interface BackupSource {
   /** 1.4.0 fields; omitted means "the schema default". */
   retryAttempts?: number
   retryBackoffBaseMs?: number
+  /** 1.5.0 fields; omitted means "the schema default". */
+  poolRoutingPolicy?: unknown
+  breaker?: Partial<BreakerConfig>
 }
 
 /** Mirrors the schema default, so an empty export is still self-explanatory. */
@@ -239,6 +255,8 @@ export function buildBackup(
     enableFallbackDirect: source.enableFallbackDirect === true,
     retryAttempts,
     retryBackoffBaseMs,
+    poolRoutingPolicy: normalizePoolRoutingPolicy(source.poolRoutingPolicy),
+    breaker: normalizeBreakerConfig(source.breaker),
   }
 }
 
@@ -283,8 +301,13 @@ export function parseBackup(text: string): BackupParseResult {
   // reads, so it is refused instead of half-applied. A missing `version` is a
   // 0.8.0 file, which is still readable field by field.
   if (root.version !== undefined) {
-    if (typeof root.version !== 'number' || !Number.isFinite(root.version)) {
-      return { ok: false, error: 'version 必须是数字' }
+    if (
+      typeof root.version !== 'number' ||
+      !Number.isFinite(root.version) ||
+      !Number.isInteger(root.version) ||
+      root.version < 1
+    ) {
+      return { ok: false, error: 'version 必须是正整数' }
     }
     if (root.version > MAX_SUPPORTED_VERSION) {
       return {
@@ -373,6 +396,51 @@ export function parseBackup(text: string): BackupParseResult {
       return { ok: false, error: 'retryBackoffBaseMs 必须是非负数字' }
     }
   }
+  // 1.5.0 routing policy & circuit breaker sections.
+  if (
+    root.poolRoutingPolicy !== undefined &&
+    !POOL_ROUTING_POLICIES.includes(root.poolRoutingPolicy as PoolRoutingPolicy)
+  ) {
+    return {
+      ok: false,
+      error: `poolRoutingPolicy 必须是 ${POOL_ROUTING_POLICIES.join(' / ')}`,
+    }
+  }
+  const validateBreaker = (raw: unknown, label: string): string | undefined => {
+    if (!isPlainObject(raw)) return `${label} 必须是一个对象`
+    if (
+      raw.threshold !== undefined &&
+      (typeof raw.threshold !== 'number' || !Number.isInteger(raw.threshold) || raw.threshold < 1)
+    ) {
+      return `${label}.threshold 必须是大于等于 1 的整数`
+    }
+    if (
+      raw.cooldownMs !== undefined &&
+      (typeof raw.cooldownMs !== 'number' || !Number.isFinite(raw.cooldownMs) || raw.cooldownMs < 0)
+    ) {
+      return `${label}.cooldownMs 必须是非负数字`
+    }
+    if (
+      raw.sampleSize !== undefined &&
+      (typeof raw.sampleSize !== 'number' || !Number.isInteger(raw.sampleSize) || raw.sampleSize < 1)
+    ) {
+      return `${label}.sampleSize 必须是大于等于 1 的整数`
+    }
+    if (
+      raw.errorRatePct !== undefined &&
+      (typeof raw.errorRatePct !== 'number' ||
+        !Number.isFinite(raw.errorRatePct) ||
+        raw.errorRatePct < 0 ||
+        raw.errorRatePct > 100)
+    ) {
+      return `${label}.errorRatePct 必须是 0 到 100 之间的数字`
+    }
+    return undefined
+  }
+  if (root.breaker !== undefined) {
+    const why = validateBreaker(root.breaker, 'breaker')
+    if (why !== undefined) return { ok: false, error: why }
+  }
 
   /** Field-type check shared by every endpoint-shaped object. */
   const endpoint = (value: Record<string, unknown>, label: string): string | undefined => {
@@ -409,6 +477,10 @@ export function parseBackup(text: string): BackupParseResult {
       if (value.backupProfileIds.some(id => typeof id !== 'string')) {
         return `${label}.backupProfileIds 的每项必须是字符串`
       }
+    }
+    if (value.breaker !== undefined) {
+      const why = validateBreaker(value.breaker, `${label}.breaker`)
+      if (why !== undefined) return why
     }
     return undefined
   }
@@ -480,6 +552,8 @@ export function parseBackup(text: string): BackupParseResult {
       typeof root.retryBackoffBaseMs === 'number' && Number.isFinite(root.retryBackoffBaseMs) && root.retryBackoffBaseMs >= 0
         ? root.retryBackoffBaseMs
         : 200,
+    poolRoutingPolicy: normalizePoolRoutingPolicy(root.poolRoutingPolicy),
+    breaker: normalizeBreakerConfig(root.breaker as Partial<BreakerConfig> | undefined),
   }
   return { ok: true, document }
 }
@@ -511,6 +585,8 @@ export function backupOps(document: BackupDocument): unknown[] {
     { op: 'set', path: ['enableFallbackDirect'], value: document.enableFallbackDirect },
     { op: 'set', path: ['retryAttempts'], value: document.retryAttempts },
     { op: 'set', path: ['retryBackoffBaseMs'], value: document.retryBackoffBaseMs },
+    { op: 'set', path: ['poolRoutingPolicy'], value: document.poolRoutingPolicy },
+    { op: 'set', path: ['breaker'], value: document.breaker },
   ]
 }
 

@@ -7178,6 +7178,8 @@ test('N17: an exported file round-trips into a single restore write', async () =
         'enableFallbackDirect',
         'retryAttempts',
         'retryBackoffBaseMs',
+        'poolRoutingPolicy',
+        'breaker',
       ],
     )
     assert.equal(writes[0].ops[3].value, false, 'localDirect is restored, not defaulted')
@@ -8686,10 +8688,17 @@ test('N25: the export carries the heartbeat and split settings', async () => {
 
     const file = download.savedFile()
     assert.ok(file, 'a file is written')
-    assert.equal(file.version, 4, 'the export declares the 1.4.0 schema')
+    assert.equal(file.version, 5, 'the export declares the 1.5.0 schema')
     assert.equal(file.enableFallbackDirect, false)
     assert.equal(file.retryAttempts, 0)
     assert.equal(file.retryBackoffBaseMs, 200)
+    assert.equal(file.poolRoutingPolicy, 'priority')
+    assert.deepEqual(file.breaker, {
+      threshold: 5,
+      cooldownMs: 30_000,
+      sampleSize: 6,
+      errorRatePct: 50,
+    })
     assert.equal(file.heartbeatEnabled, true)
     assert.equal(file.heartbeatInterval, 900)
     assert.equal(file.heartbeatConsecutiveFails, 3)
@@ -9312,6 +9321,107 @@ test('N28: UI renders circuit breaker open alert and card badge without conflati
       w.ops.some(op => op.path[0] === 'breaker' && op.value?.threshold === 8),
     )
     assert.ok(breakerWrite, 'changing breaker threshold persists breaker config')
+  } finally {
+    restore()
+  }
+})
+
+test('N30: ARIA invariants and EN/ZH dictionary parity hold for v1.5.0 routing and breaker UI', async () => {
+  const enBlockMatch = /const EN = \{([\s\S]*?)\n\}/.exec(clientSource)
+  const zhBlockMatch = /const ZH = \{([\s\S]*?)\n\}/.exec(clientSource)
+  assert.ok(enBlockMatch && zhBlockMatch, 'EN and ZH dictionaries exist')
+  const keysOf = (block: string) =>
+    [...block.matchAll(/^\s{2}([A-Za-z0-9_]+):/gm)].map(m => m[1]).sort()
+  assert.deepEqual(keysOf(enBlockMatch[1]), keysOf(zhBlockMatch[1]), 'EN and ZH have identical keys')
+
+  const { mod, restore } = loadBundle(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      providers: [{ id: 'openai', name: 'OpenAI', live: true }],
+      poolRoutingPolicy: 'round-robin',
+      nodes: [
+        {
+          id: 'Node-A',
+          label: 'Node-A',
+          proxyOrigin: 'http://127.0.0.1:7891',
+          ewmaMs: 35,
+          ewmaFormatted: '35 ms',
+          hits: 4,
+          trafficSharePct: 100,
+          trafficShareFormatted: '100%',
+          healthScore: 100,
+          recommendation: 'recommended',
+          status: 'healthy',
+          breakerState: 'closed',
+        },
+      ],
+      circuitBreakers: {
+        openai: {
+          nodeKey: 'http://127.0.0.1:7891',
+          state: 'half-open',
+          consecutiveFailures: 5,
+          windowTotal: 5,
+          windowFailures: 5,
+          errorRatePct: 100,
+          cooldownMs: 30_000,
+          cooldownRemainingMs: 0,
+        },
+      },
+    }),
+  }))
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        poolRoutingPolicy: 'round-robin',
+        breaker: { threshold: 5, cooldownMs: 30_000, sampleSize: 6, errorRatePct: 50 },
+        providers: {
+          openai: {
+            enabled: true,
+            profileId: 'Node-A',
+            enableProxyFailover: true,
+            backupProfileIds: ['Node-B'],
+          },
+        },
+        proxyProfiles: {
+          'Node-A': { protocol: 'http', host: '127.0.0.1', port: 7891 },
+          'Node-B': { protocol: 'http', host: '127.0.0.1', port: 7892 },
+        },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    const tree = render()
+    const allText = textsOf(tree).join(' ')
+    assert.ok(allText.includes('[半开探测中]'), 'half-open badge uses breaker terminology')
+    assert.ok(!allText.includes('心跳失联'), 'half-open breaker badge does not say 心跳失联')
+
+    // Check ARIA region & table scope="col" on leaderboard
+    const regions: any[] = []
+    const ths: any[] = []
+    const walk = (node: any): void => {
+      if (node === null || node === undefined || typeof node !== 'object') return
+      if (Array.isArray(node)) { node.forEach(walk); return }
+      if (node.props?.role === 'region') regions.push(node)
+      if (node.type === 'th') ths.push(node)
+      walk(node.children)
+    }
+    walk(tree)
+    assert.ok(
+      regions.some(r => r.props['aria-label'] === '节点健康与延迟天梯榜'),
+      'leaderboard exposes ARIA region label',
+    )
+    assert.ok(ths.length === 6 && ths.every(th => th.props?.scope === 'col'), 'leaderboard headers have scope=col')
+
+    // Check global breaker inputs all have aria-label + aria-describedby pointing to live ids
+    const gBlock = globalBlockOf(tree)
+    for (const label of ['连续失败阈值', '冷却时间 (秒)', '滑动窗口样本数', '错误率熔断阈值 (%)']) {
+      const inp = findInputsUnderLabel(gBlock, label)[0]
+      assert.ok(inp, `breaker input ${label} exists`)
+      assert.equal(inp.props['aria-label'], label)
+      assert.ok(typeof inp.props['aria-describedby'] === 'string' && inp.props['aria-describedby'].length > 0)
+    }
   } finally {
     restore()
   }

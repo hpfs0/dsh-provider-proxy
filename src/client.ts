@@ -3869,6 +3869,8 @@ function renderPage(ctx: any): unknown {
         enableFallbackDirect: globalEnableFallbackDirect,
         retryAttempts: globalRetryAttempts,
         retryBackoffBaseMs: globalRetryBackoffBaseMs,
+        poolRoutingPolicy: globalPoolRoutingPolicy,
+        breaker: globalBreaker,
       },
       { includePasswords },
     )
@@ -4378,6 +4380,7 @@ function renderPage(ctx: any): unknown {
             max: 50,
             value: globalBreaker.threshold,
             'aria-label': t.breakerThreshold,
+            'aria-describedby': 'dsh-proxy-breaker-threshold-hint',
             onChange: (event: any) => {
               const parsed = Number.parseInt(event.target.value, 10)
               bindGlobal('breaker')({
@@ -4386,7 +4389,7 @@ function renderPage(ctx: any): unknown {
               })
             },
           }),
-          h('span', { className: styles.hint, style: S.hint }, t.breakerThresholdHint),
+          h('span', { className: styles.hint, style: S.hint, id: 'dsh-proxy-breaker-threshold-hint' }, t.breakerThresholdHint),
         ),
         h(
           'label',
@@ -4400,6 +4403,7 @@ function renderPage(ctx: any): unknown {
             max: 600,
             value: Math.round(globalBreaker.cooldownMs / 1000),
             'aria-label': t.breakerCooldownSec,
+            'aria-describedby': 'dsh-proxy-breaker-cooldown-hint',
             onChange: (event: any) => {
               const parsed = Number.parseInt(event.target.value, 10)
               bindGlobal('breaker')({
@@ -4408,7 +4412,7 @@ function renderPage(ctx: any): unknown {
               })
             },
           }),
-          h('span', { className: styles.hint, style: S.hint }, t.breakerCooldownSecHint),
+          h('span', { className: styles.hint, style: S.hint, id: 'dsh-proxy-breaker-cooldown-hint' }, t.breakerCooldownSecHint),
         ),
         h(
           'label',
@@ -4422,6 +4426,7 @@ function renderPage(ctx: any): unknown {
             max: 100,
             value: globalBreaker.sampleSize,
             'aria-label': t.breakerSampleSize,
+            'aria-describedby': 'dsh-proxy-breaker-sample-hint',
             onChange: (event: any) => {
               const parsed = Number.parseInt(event.target.value, 10)
               bindGlobal('breaker')({
@@ -4430,7 +4435,7 @@ function renderPage(ctx: any): unknown {
               })
             },
           }),
-          h('span', { className: styles.hint, style: S.hint }, t.breakerSampleSizeHint),
+          h('span', { className: styles.hint, style: S.hint, id: 'dsh-proxy-breaker-sample-hint' }, t.breakerSampleSizeHint),
         ),
         h(
           'label',
@@ -4444,6 +4449,7 @@ function renderPage(ctx: any): unknown {
             max: 100,
             value: globalBreaker.errorRatePct,
             'aria-label': t.breakerErrorRatePct,
+            'aria-describedby': 'dsh-proxy-breaker-rate-hint',
             onChange: (event: any) => {
               const parsed = Number.parseInt(event.target.value, 10)
               bindGlobal('breaker')({
@@ -4452,7 +4458,7 @@ function renderPage(ctx: any): unknown {
               })
             },
           }),
-          h('span', { className: styles.hint, style: S.hint }, t.breakerErrorRatePctHint),
+          h('span', { className: styles.hint, style: S.hint, id: 'dsh-proxy-breaker-rate-hint' }, t.breakerErrorRatePctHint),
         ),
       ),
     ),
@@ -6310,7 +6316,7 @@ const EN = {
   backupConfirmProviders: ', presets: ',
   backupConfirmProfiles: ' entry/entries.',
   backupConfirmSettings:
-    '\n\nGlobal and HA settings (advanced endpoint rules, heartbeat monitoring, search split strategy, active-standby failover and request retries) are replaced too.',
+    '\n\nGlobal and HA settings (advanced endpoint rules, heartbeat monitoring, search split strategy, active-standby failover, request retries, pool routing policy and circuit breaker thresholds) are replaced too.',
   backupRestored: 'Restored from backup, providers: ',
   backupTitle: 'Backup and restore',
   backupLead: 'Save the whole proxy configuration to a JSON file, or load one back.',
@@ -6610,7 +6616,7 @@ const ZH = {
   backupConfirm: '确认用该备份覆盖当前配置？\n\nprovider：',
   backupConfirmProviders: '，预设：',
   backupConfirmProfiles: ' 个。',
-  backupConfirmSettings: '\n\n全局与高可用设置（高级端点规则、心跳监测、搜索分流、主备切换与重试策略）也会一并被覆盖。',
+  backupConfirmSettings: '\n\n全局与高可用设置（高级端点规则、心跳监测、搜索分流、主备切换、重试策略、多节点调度策略与熔断阈值）也会一并被覆盖。',
   backupRestored: '已从备份恢复，provider：',
   backupTitle: '备份与恢复',
   backupLead: '把整份代理配置存成 JSON 文件，或从文件恢复。',

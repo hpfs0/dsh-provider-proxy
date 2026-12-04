@@ -2,6 +2,11 @@
 
 给 **DeepSeek Harness**（`0.2.0-rc.1` 及以上）用的插件：在 **设置** 里为**每个 provider 单独配置**「这个 provider 要不要走代理」，填写代理类型 + IP/端口。只有被你打开开关的 provider 走代理，其余 provider 和 DSH 的其它流量保持原来的直连路径。
 
+**v1.5.0 (HA Part 2: Latency-Aware Routing & Circuit Breaker)** 在 v1.4.x 主备容灾与智能重试的基础上，补齐多节点自适应调度与雪崩防护：
+- **动态时延感知与多节点负载均衡 (N27 Latency-Aware Routing)**：基于真实请求、自检与心跳的 EWMA（$\alpha = 0.2$）RTT 追踪与健康分评估；支持 `priority`（优先级顺序）、`lowest-latency`（最低时延优先）与 `round-robin`（平滑加权轮询）三种调度策略；仪表盘新增「节点健康与延迟天梯榜」，卡片支持一键切换调度策略。
+- **网络熔断器与雪崩防护 (N28 Circuit Breaker)**：每个代理端点绑定独立的 `Closed / Open / Half-Open` 三态熔断器（默认连续失败 5 次或窗口样本 $\ge 6$ 且错误率 $> 50\%$ 触发，冷却 30s）。熔断开启期间零 TCP/TLS 外呼直接快速失败（跳到备用 $\rightarrow$ 直连降级 $\rightarrow$ `CIRCUIT_OPEN`），冷却期满放行单个试点请求；卡片明确区分 `[已熔断（冷却中 Ns）]` 与 `心跳失联` / `降级直连`。
+- **备份升级至 Schema v5**：新增 `poolRoutingPolicy` 与 `breaker` 字段持久化；100% 向后兼容 0.8.0 / v1 / v2 / v3 / v4 历史文件导入并按安全默认值补齐。
+
 **v1.4.2 (Stability Fixes & Maintainability Refactor)** 是 v1.4.1 的稳定性与可维护性补丁：修复跨 realm `Request` 转发与重试、5xx 退避中断及流同步抛错泄漏、心跳/自检隔离、搜索直连结算与冷却清理、UI 表单零值（含 `retryBackoffBaseMs: 0`）/统计重置/并发回滚/预设密码明文切换等问题，并抽离共享默认值与前端纯函数/公共视图模块。
 
 **v1.4.1 (Audit & Security Fixes)** 是 v1.4.0 的补丁：修复访问器 `fetch` 宿主的插件激活失败（#1）、7 项 HA / 重试 / 搜索 / UI 审查缺陷，并把 Cordis peer 范围放宽到 DSH `0.2.3-alpha.2` 使用的 `4.2.0-alpha.1`（#2）。npm 上没有发布过 1.4.0，npm 用户会从 1.3.0 直接升级到 1.4.1+。
@@ -156,6 +161,23 @@ dsh plugin --profile web add dsh-provider-proxy
   通过引入全抖动打散重试流量，规避集群雪崩效应。
 - **运行态回显**：发生重试时，卡片「最近调用」会追加 `· 重试 N 次`，无需翻日志确认。
 
+### 动态时延感知与多节点调度（1.5.0 / N27）
+
+在启用主备多节点（`enableProxyFailover`）时，1.5.0 新增全局调度策略 `poolRoutingPolicy`：
+- **`priority`（默认）**：保持严格主备顺序，主节点正常时始终优先主节点，连接故障后按序切到备用节点；
+- **`lowest-latency`**：对健康节点按实时 EWMA RTT（$\alpha = 0.2$，$RTT_{\text{new}} = 0.2 \times RTT_{\text{measured}} + 0.8 \times RTT_{\text{prev}}$）自动择优（未测节点先探测一次获取基线），当主用或当前节点延迟突增时平滑自适应切流；
+- **`round-robin`**：在健康节点集合内采用平滑加权轮询（SWRR）分流。
+
+仪表盘同步扩展 **「节点健康与延迟天梯榜」**，综合真实请求、自检与心跳探测时延展示各节点的 EWMA 延迟、连通状态、健康分/推荐度与流量占比；启用多节点故障切换的卡片支持一键切换当前全局调度策略。
+
+### 网络熔断器与雪崩防护（1.5.0 / N28）
+
+为避免持续不可达的节点反复占用超时队列与 socket 句柄，1.5.0 为每个代理端点绑定独立的 `Closed / Open / Half-Open` 三态熔断器（`breaker` 默认：`threshold: 5`、`cooldownMs: 30000`、`sampleSize: 6`、`errorRatePct: 50`）：
+- **Closed**：正常转发，统计连续失败次数与滑动窗口错误率；
+- **Open**：窗口内连续失败 $\ge 5$ 或样本 $\ge 6$ 且错误率 $> 50\%$ 时熔断开启。冷却期内**不向故障节点发起任何 TCP/TLS 外呼**，立即快速失败（优先跳过到健康备用节点 $\rightarrow$ 启用 `enableFallbackDirect` 且可重放时降级直连 $\rightarrow$ 否则抛出 `CIRCUIT_OPEN`）；
+- **Half-Open**：冷却时间到期后仅放行 **1 个** 试点请求（并发请求继续快速失败）；试点成功复位 `Closed`，失败则重置冷却时间退回 `Open`。
+- **术语严格区分**：熔断器告警与卡片徽章固定使用 `熔断保护触发` / `[已熔断（冷却中 Ns）]` / `[半开探测中]`，绝不与心跳监测的 `心跳失联` 或 `降级直连` 混用。
+
 ### 故障容灾自动降级（1.0.0 / 1.2.0 边界收窄）
 
 日常高频对话中，本地代理客户端（如 Clash/V2Ray）偶发崩溃、系统休眠唤醒或端口拒绝连接（`ECONNREFUSED`、`ETIMEDOUT`、`EHOSTUNREACH` 等网络级故障）可能直接导致问答流中断。
@@ -220,21 +242,21 @@ dsh plugin --profile web add dsh-provider-proxy
 它是**追加**而不是覆盖：你自己加的中转主机不会被丢掉；已经存在的同名规则（含 `*.` 写法差异）不会重复写入。
 模板里的每一项都保证能通过死规则检查；未知 provider 不显示这个按钮，避免猜错主机名把流量限死。
 
-### 配置备份与恢复（0.9.0 / 1.1.0 / 1.3.0 / 1.4.0）
+### 配置备份与恢复（0.9.0 / 1.1.0 / 1.3.0 / 1.4.0 / 1.5.0）
 
 **备份与恢复** 现在是设置页的一个独立页签：
 
 - **导出**会先问一次「是否包含代理密码？」——默认不含（取消即脱敏）。文件名为
   `dsh-proxy-backup-<日期>.json`，内容包含 `providers`、`proxyProfiles`、`defaultProxy`、
-  `localDirect`、`testUrl`，1.1.0 的心跳与分流字段，1.3.0 的 `enableFallbackDirect`；
-  **1.4.0 起备份升级为 `version: 4`**，完整持久化主备容灾（`backupProfileIds`、`enableProxyFailover`）
-  与智能重试（`retryAttempts`、`retryBackoffBaseMs`）配置。
+  `localDirect`、`testUrl`，1.1.0 的心跳与分流字段，1.3.0 的 `enableFallbackDirect`，
+  1.4.0 的主备容灾与智能重试字段；**1.5.0 起备份升级为 `version: 5`**，完整持久化多节点调度策略
+  （`poolRoutingPolicy`）与熔断器配置（`breaker`）。
 - **导入**先解析并校验类型，不合法会直接报错且**不改动现有配置**；合法则弹确认框显示将覆盖多少个
   provider / 预设，确认后**一次**写入覆盖全部字段。缺字段按 schema 默认补齐。
 - **向后兼容**：0.8.0（无 `version`）、1.0.0（`version: 1`）、1.1.0/1.2.0（`version: 2`）、
-  1.3.0（`version: 3`）文件均能直接导入。旧文件缺少的字段按安全默认值自动补齐（备用节点空、切换关闭、重试关闭）。
-- **降级提示**：`version: 4` 的备份会被 1.3.x 及更早版本明确拒绝。**降级前请先导出一份兼容旧版的文件并妥善保存**。
-- **来自更新版本的文件会被拒绝**（`version > 4`）：避免未知结构导致半途覆盖。
+  1.3.0（`version: 3`）、1.4.0–1.4.2（`version: 4`）文件均能直接导入。旧文件缺少的字段按安全默认值自动补齐（`poolRoutingPolicy: 'priority'`、`breaker: { threshold: 5, cooldownMs: 30000, sampleSize: 6, errorRatePct: 50 }` 等）。
+- **降级提示**：`version: 5` 的备份会被 1.4.x 及更早版本明确拒绝。**降级前请先导出一份兼容旧版的文件并妥善保存**。
+- **来自更新版本的文件会被拒绝**（`version > 5`）：避免未知结构导致半途覆盖。
 - 脱敏导出把每个密码字段写成空字符串（而不是删掉），所以文件里能一眼看出「这里被脱敏了」；
   脱敏覆盖**每一个**端点形态——卡片、命名预设、默认代理，以及 1.1.0 新增的 SOCKS5 over TLS 端点，
   而 `proxyTls` / `proxyTlsRejectUnauthorized` 属于配置、会被保留。恢复脱敏备份后，代理密码需要重新填写。
@@ -303,6 +325,8 @@ Host catalog 是否列出某个 provider（`live`）不影响已保存路由的�
 | `searchProxyProfileId` | `''` | `dedicated` 绑定的预设名；留空表示用「Web 搜索」卡片自带的端点 |
 | `retryAttempts` | `0` | 请求级重试次数上限（0~3，默认 0 关闭；仅限连接建立异常，或幂等请求的 502/503/504 未消费流时） |
 | `retryBackoffBaseMs` | `200` | Full Jitter 指数退避的基础基准毫秒数（默认 200 ms） |
+| `poolRoutingPolicy` | `'priority'` | 多节点调度策略：`priority`（主备优先）/ `lowest-latency`（最低 EWMA 时延）/ `round-robin`（平滑加权轮询） |
+| `breaker` | `{ threshold: 5, cooldownMs: 30000, sampleSize: 6, errorRatePct: 50 }` | 网络熔断器阈值、冷却毫秒数、滑动窗口样本数与错误率百分比 |
 
 每个 `providers.<id>` 除原有的 `enabled` / `useDefault` 等字段外，0.9.0 起还接受 `profileId`（默认 `''`），1.4.0 起新增：
 - `backupProfileIds`（`string[]`，默认 `[]`）：备用代理预设列表，主节点故障时按序自动接管，最多 3 个；
