@@ -62,7 +62,9 @@ import {
 
 import {
   DEFAULT_TEST_URL,
+  POOL_ROUTING_POLICIES,
   PROTOCOLS,
+  normalizePoolRoutingPolicy,
 } from './schema-defaults.js'
 import {
   CATALOG_PATH,
@@ -88,6 +90,8 @@ import {
   type DetectedProxy,
   type HeartbeatState,
   type LastUse,
+  type NodeLeaderboardEntry,
+  type PoolRoutingPolicy,
   type ProfileValue,
   type ProviderRow,
   type RouteValue,
@@ -447,9 +451,15 @@ const HEARTBEAT_GLOBAL_FIELDS = new Set(['heartbeatEnabled', 'heartbeatInterval'
  */
 const SEARCH_GLOBAL_FIELDS = new Set(['searchProxyStrategy', 'searchProxyProfileId'])
 const RETRY_GLOBAL_FIELDS = new Set(['retryAttempts', 'retryBackoffBaseMs'])
+const HA_GLOBAL_FIELDS = new Set(['poolRoutingPolicy'])
 
 /** Global fields whose edit must NOT invalidate cached self-check answers. */
-const TEST_NEUTRAL_GLOBAL_FIELDS = new Set([...HEARTBEAT_GLOBAL_FIELDS, ...SEARCH_GLOBAL_FIELDS, ...RETRY_GLOBAL_FIELDS])
+const TEST_NEUTRAL_GLOBAL_FIELDS = new Set([
+  ...HEARTBEAT_GLOBAL_FIELDS,
+  ...SEARCH_GLOBAL_FIELDS,
+  ...RETRY_GLOBAL_FIELDS,
+  ...HA_GLOBAL_FIELDS,
+])
 
 /**
  * Everything the page learned about its own wiring, rendered verbatim.
@@ -1226,6 +1236,28 @@ const S = {
     whiteSpace: 'nowrap',
     borderWidth: 0,
   },
+  leaderboardBox: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '8px',
+    padding: '10px 12px',
+    borderRadius: '8px',
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: 'var(--dsw-alias-separator-secondary, rgba(128, 128, 128, 0.2))',
+    background: 'var(--dsw-alias-bg-layer-1)',
+  },
+  leaderboardTable: {
+    width: '100%',
+    borderCollapse: 'collapse',
+    fontSize: '11px',
+  },
+  policySwitchRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '6px',
+  },
 } as const
 
 function renderPage(ctx: any): unknown {
@@ -1283,6 +1315,8 @@ function renderPage(ctx: any): unknown {
       search: undefined as SearchTraffic | undefined,
       environmentProxy: null as DetectedProxy | null,
       bypassAll: false as boolean,
+      poolRoutingPolicy: 'priority' as PoolRoutingPolicy,
+      nodes: [] as NodeLeaderboardEntry[],
       error: undefined as string | undefined,
       pending: true,
     }
@@ -1309,6 +1343,8 @@ function renderPage(ctx: any): unknown {
       search: catalog.search,
       environmentProxy: catalog.environmentProxy ?? null,
       bypassAll: catalog.bypassAll === true,
+      poolRoutingPolicy: normalizePoolRoutingPolicy(catalog.poolRoutingPolicy),
+      nodes: catalog.nodes ?? [],
       error: catalog.error,
       pending: false,
     })
@@ -1322,6 +1358,7 @@ function renderPage(ctx: any): unknown {
   const hits = state.hits ?? {}
   const lastUse = state.lastUse ?? {}
   const heartbeat = state.heartbeat ?? {}
+  const nodeLeaderboard = (state.nodes ?? []) as NodeLeaderboardEntry[]
   const searchTraffic = (state.search ?? {}) as SearchTraffic
 
   /**
@@ -1873,7 +1910,7 @@ function renderPage(ctx: any): unknown {
   }
 
   /** One advanced global control: draft, persist, and invalidate cached checks only when the routing verdict can change. */
-  const bindGlobal = (field: 'testUrl' | 'localDirect' | 'enableFallbackDirect' | 'bypassAll' | 'heartbeatEnabled' | 'heartbeatInterval' | 'heartbeatConsecutiveFails' | 'searchProxyStrategy' | 'searchProxyProfileId' | 'retryAttempts' | 'retryBackoffBaseMs') => (value: unknown) => {
+  const bindGlobal = (field: 'testUrl' | 'localDirect' | 'enableFallbackDirect' | 'bypassAll' | 'heartbeatEnabled' | 'heartbeatInterval' | 'heartbeatConsecutiveFails' | 'searchProxyStrategy' | 'searchProxyProfileId' | 'retryAttempts' | 'retryBackoffBaseMs' | 'poolRoutingPolicy') => (value: unknown) => {
     editGlobal(field, value)
     if (!TEST_NEUTRAL_GLOBAL_FIELDS.has(field)) invalidateTests(rows.map(row => row.id))
     save(`\u0000global\u0000${field}`, [field], field, value, () => {
@@ -3650,6 +3687,9 @@ function renderPage(ctx: any): unknown {
     typeof snapshot.value?.retryAttempts === 'number' ? snapshot.value.retryAttempts : 0
   const storedRetryBackoffBaseMs =
     typeof snapshot.value?.retryBackoffBaseMs === 'number' ? snapshot.value.retryBackoffBaseMs : 200
+  const storedPoolRoutingPolicy = normalizePoolRoutingPolicy(
+    snapshot.value?.poolRoutingPolicy ?? state.poolRoutingPolicy,
+  )
   const storedBypassAll =
     typeof snapshot.value?.bypassAll === 'boolean'
       ? snapshot.value.bypassAll
@@ -3696,6 +3736,9 @@ function renderPage(ctx: any): unknown {
     typeof globalDraft.retryBackoffBaseMs === 'number'
       ? globalDraft.retryBackoffBaseMs
       : storedRetryBackoffBaseMs
+  const globalPoolRoutingPolicy = normalizePoolRoutingPolicy(
+    globalDraft.poolRoutingPolicy ?? storedPoolRoutingPolicy,
+  )
   const globalTestUrlHint = testUrlHint(globalTestUrl, t)
 
   // ---- N24: the split preview, resolved with the SAME resolver the Host uses.
@@ -4235,6 +4278,40 @@ function renderPage(ctx: any): unknown {
         ),
       ),
     ),
+    h(
+      'div',
+      { className: styles.searchSplitBox, style: S.searchSplitBox, key: 'routing-policy-settings' },
+      h('span', { style: S.searchSplitTitle }, t.routingPolicyTitle),
+      h(
+        'label',
+        { className: styles.field, style: S.field },
+        h('span', { className: styles.label, style: S.label }, t.routingPolicyLabel),
+        h(
+          'select',
+          {
+            className: styles.input,
+            style: S.input,
+            value: globalPoolRoutingPolicy,
+            'aria-label': t.routingPolicyLabel,
+            'aria-describedby': 'dsh-proxy-routing-policy-hint',
+            onChange: (event: any) =>
+              bindGlobal('poolRoutingPolicy')(normalizePoolRoutingPolicy(event.target.value)),
+          },
+          h('option', { value: 'priority' }, t.routingPolicyPriority),
+          h('option', { value: 'lowest-latency' }, t.routingPolicyLowestLatency),
+          h('option', { value: 'round-robin' }, t.routingPolicyRoundRobin),
+        ),
+      ),
+      h(
+        'p',
+        {
+          className: styles.hint,
+          style: { ...S.hint, margin: '2px 0 0' },
+          id: 'dsh-proxy-routing-policy-hint',
+        },
+        t.routingPolicyHint,
+      ),
+    ),
   ],
   })
 
@@ -4728,6 +4805,49 @@ function renderPage(ctx: any): unknown {
           boundProfile.length > 0 || useDefault || profileEntries.length === 0
             ? failoverNote(route)
             : null,
+          effectiveFailoverOf(route).resolved.enabled
+            ? h(
+                'div',
+                {
+                  className: styles.policySwitchRow,
+                  style: S.policySwitchRow,
+                  key: `${row.id}:policy-switch`,
+                  role: 'group',
+                  'aria-label': `${t.routingPolicyLabel} ${row.name || row.id}`,
+                },
+                h(
+                  'span',
+                  { style: { fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' } },
+                  `${t.routingPolicyLabel}:`,
+                ),
+                ...POOL_ROUTING_POLICIES.map(policyValue => {
+                  const active = globalPoolRoutingPolicy === policyValue
+                  const policyLabel =
+                    policyValue === 'lowest-latency'
+                      ? t.routingPolicyShortLowestLatency
+                      : policyValue === 'round-robin'
+                        ? t.routingPolicyShortRoundRobin
+                        : t.routingPolicyShortPriority
+                  return h(
+                    'button',
+                    {
+                      key: `${row.id}:policy:${policyValue}`,
+                      type: 'button',
+                      className: active ? styles.chipActive : styles.chip,
+                      style: {
+                        ...S.chip,
+                        padding: '2px 8px',
+                        fontSize: '11px',
+                        ...(active ? S.chipActive : {}),
+                      },
+                      'aria-pressed': active,
+                      onClick: () => bindGlobal('poolRoutingPolicy')(policyValue),
+                    },
+                    policyLabel,
+                  )
+                }),
+              )
+            : null,
           ...(useDefault || boundProfile.length > 0
             ? []
             : [
@@ -5101,6 +5221,14 @@ function renderPage(ctx: any): unknown {
     setState((current: any) => ({
       ...current,
       hits: {},
+      nodes: Array.isArray(current.nodes)
+        ? current.nodes.map((node: NodeLeaderboardEntry) => ({
+            ...node,
+            hits: 0,
+            trafficSharePct: 0,
+            trafficShareFormatted: '0%',
+          }))
+        : [],
       search:
         current.search === undefined
           ? undefined
@@ -5471,6 +5599,90 @@ function renderPage(ctx: any): unknown {
         ),
       ),
     ),
+    nodeLeaderboard.length > 0
+      ? h(
+          'div',
+          {
+            key: 'node-leaderboard',
+            className: styles.leaderboardBox,
+            style: S.leaderboardBox,
+            role: 'region',
+            'aria-label': t.leaderboardAriaLabel,
+          },
+          h(
+            'div',
+            { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
+            h('span', { style: { fontSize: '12px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' } }, t.leaderboardTitle),
+            h(
+              'span',
+              { style: { fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' } },
+              `${t.routingPolicyLabel}: ${
+                globalPoolRoutingPolicy === 'lowest-latency'
+                  ? t.routingPolicyShortLowestLatency
+                  : globalPoolRoutingPolicy === 'round-robin'
+                    ? t.routingPolicyShortRoundRobin
+                    : t.routingPolicyShortPriority
+              }`,
+            ),
+          ),
+          h(
+            'table',
+            { className: styles.leaderboardTable, style: S.leaderboardTable },
+            h(
+              'thead',
+              null,
+              h(
+                'tr',
+                null,
+                h('th', { scope: 'col' }, t.leaderboardColNode),
+                h('th', { scope: 'col' }, t.leaderboardColOrigin),
+                h('th', { scope: 'col' }, t.leaderboardColEwma),
+                h('th', { scope: 'col' }, t.leaderboardColStatus),
+                h('th', { scope: 'col' }, t.leaderboardColScore),
+                h('th', { scope: 'col' }, t.leaderboardColShare),
+              ),
+            ),
+            h(
+              'tbody',
+              null,
+              ...nodeLeaderboard.map(node => {
+                const statusLabel =
+                  node.status === 'open'
+                    ? t.nodeStatusOpen
+                    : node.status === 'half-open'
+                      ? t.nodeStatusHalfOpen
+                      : node.status === 'unreachable'
+                        ? t.nodeStatusUnreachable
+                        : node.status === 'degraded'
+                          ? t.nodeStatusDegraded
+                          : node.status === 'idle'
+                            ? t.nodeStatusIdle
+                            : t.nodeStatusHealthy
+                const recLabel =
+                  node.recommendation === 'recommended'
+                    ? t.nodeRecRecommended
+                    : node.recommendation === 'good'
+                      ? t.nodeRecGood
+                      : node.recommendation === 'fair'
+                        ? t.nodeRecFair
+                        : node.recommendation === 'poor'
+                          ? t.nodeRecPoor
+                          : t.nodeRecIdle
+                return h(
+                  'tr',
+                  { key: `${node.id}:${node.proxyOrigin}` },
+                  h('td', { style: { fontWeight: 500 } }, node.label),
+                  h('td', { style: { color: 'var(--dsw-alias-label-secondary)' } }, node.proxyOrigin),
+                  h('td', { style: { color: latencyColor(node.ewmaMs) } }, node.ewmaFormatted),
+                  h('td', null, statusLabel),
+                  h('td', null, `${node.healthScore} (${recLabel})`),
+                  h('td', null, node.trafficShareFormatted),
+                )
+              }),
+            ),
+          ),
+        )
+      : null,
   )
 
   /**
@@ -5761,6 +5973,34 @@ const EN = {
   retryAttemptsHint: 'Number of times to retry requests failing during connection establishment, or idempotent requests returning 502/503/504 (0-3, default 0: off).',
   retryBackoffBaseMs: 'Base Backoff (ms)',
   retryBackoffBaseMsHint: 'Base delay for Full Jitter exponential backoff in milliseconds (default 200).',
+  routingPolicyTitle: 'Multi-Node Routing Policy (N27)',
+  routingPolicyLabel: 'Pool routing',
+  routingPolicyPriority: 'Priority: follow active-standby order',
+  routingPolicyLowestLatency: 'Lowest Latency: auto-select lowest EWMA RTT',
+  routingPolicyRoundRobin: 'Round-Robin: smooth weighted distribution',
+  routingPolicyShortPriority: 'Priority',
+  routingPolicyShortLowestLatency: 'Lowest Latency',
+  routingPolicyShortRoundRobin: 'Round-Robin',
+  routingPolicyHint: 'Applies when failover standbys are enabled. EWMA tracks real request, self-check, and heartbeat RTT (alpha = 0.2).',
+  leaderboardAriaLabel: 'Node Health & Latency Leaderboard',
+  leaderboardTitle: 'Node Health & Latency Leaderboard',
+  leaderboardColNode: 'Node',
+  leaderboardColOrigin: 'Endpoint',
+  leaderboardColEwma: 'EWMA RTT',
+  leaderboardColStatus: 'Status',
+  leaderboardColScore: 'Health',
+  leaderboardColShare: 'Traffic',
+  nodeStatusHealthy: 'Healthy',
+  nodeStatusDegraded: 'Degraded',
+  nodeStatusUnreachable: 'Heartbeat Unreachable',
+  nodeStatusOpen: 'Circuit Open',
+  nodeStatusHalfOpen: 'Half-Open',
+  nodeStatusIdle: 'Idle',
+  nodeRecRecommended: 'Recommended',
+  nodeRecGood: 'Good',
+  nodeRecFair: 'Fair',
+  nodeRecPoor: 'Poor',
+  nodeRecIdle: 'Unmeasured',
   searchSplitTitle: 'Search traffic split',
   searchStrategy: 'Search routing strategy',
   searchStrategyInherit: 'Inherit: follow the Web Search card',
@@ -6025,6 +6265,34 @@ const ZH = {
   retryAttemptsHint: '连接建立阶段失败的请求，或返回 HTTP 502/503/504 的幂等请求（GET/HEAD/PUT/DELETE/OPTIONS/TRACE）自动重试（0-3 次，默认 0：关闭）。',
   retryBackoffBaseMs: '退避基础延迟 (ms)',
   retryBackoffBaseMsHint: 'Full Jitter 指数退避的基础基准毫秒数（默认 200）。',
+  routingPolicyTitle: '多节点调度策略 (N27)',
+  routingPolicyLabel: '调度策略',
+  routingPolicyPriority: '优先级顺序：主节点优先，故障时按序切换备用',
+  routingPolicyLowestLatency: '最低时延优先：基于实时 EWMA RTT 自动择优',
+  routingPolicyRoundRobin: '平滑轮询：在健康节点间加权轮询分流',
+  routingPolicyShortPriority: '优先级',
+  routingPolicyShortLowestLatency: '最低时延',
+  routingPolicyShortRoundRobin: '平滑轮询',
+  routingPolicyHint: '在启用多节点备用时生效。EWMA（α = 0.2）综合真实调用、自检与心跳时延计算健康分。',
+  leaderboardAriaLabel: '节点健康与延迟天梯榜',
+  leaderboardTitle: '节点健康与延迟天梯榜',
+  leaderboardColNode: '节点',
+  leaderboardColOrigin: '端点',
+  leaderboardColEwma: 'EWMA 延迟',
+  leaderboardColStatus: '连通状态',
+  leaderboardColScore: '健康分/推荐度',
+  leaderboardColShare: '流量占比',
+  nodeStatusHealthy: '健康',
+  nodeStatusDegraded: '性能下降',
+  nodeStatusUnreachable: '心跳失联',
+  nodeStatusOpen: '已熔断',
+  nodeStatusHalfOpen: '半开探测',
+  nodeStatusIdle: '待测',
+  nodeRecRecommended: '推荐',
+  nodeRecGood: '良好',
+  nodeRecFair: '一般',
+  nodeRecPoor: '较差',
+  nodeRecIdle: '待测',
   searchSplitTitle: '搜索流量分流',
   searchStrategy: '搜索分流策略',
   searchStrategyInherit: '继承：沿用 Web 搜索卡片',

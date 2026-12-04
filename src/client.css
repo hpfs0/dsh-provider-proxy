@@ -921,3 +921,39 @@ summary,
   outline: 2px solid var(--dsw-alias-brand-primary, #2f81f7);
   outline-offset: 2px;
 }
+
+/* ---- v1.5.0 N27/N28: node leaderboard & policy chips ---- */
+.leaderboardBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-separator-secondary, rgba(128, 128, 128, 0.2));
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.leaderboardTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.leaderboardTable th,
+.leaderboardTable td {
+  padding: 4px 6px;
+  text-align: left;
+  border-bottom: 1px solid var(--dsw-alias-separator-secondary, rgba(128, 128, 128, 0.14));
+}
+
+.leaderboardTable th {
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 500;
+}
+
+.policySwitchRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}

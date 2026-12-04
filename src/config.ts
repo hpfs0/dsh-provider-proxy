@@ -21,10 +21,13 @@ import { createRequire } from 'node:module'
 
 import {
   DEFAULT_TEST_URL,
+  POOL_ROUTING_POLICIES,
   PROTOCOLS,
   normalizeHeartbeatConfig,
+  normalizePoolRoutingPolicy,
   type DefaultProxyValue,
   type HeartbeatConfig,
+  type PoolRoutingPolicy,
   type Protocol,
   type ProviderProxyRouteValue,
 } from './schema-defaults.js'
@@ -268,13 +271,24 @@ export const Config = z.object({
    * Request retry backoff base in milliseconds (default 200ms) (N29).
    */
   retryBackoffBaseMs: vol(z.number().default(200)),
+  /**
+   * Multi-node proxy pool routing policy (N27):
+   * `priority` (default) follows primary then standbys in order;
+   * `lowest-latency` routes to the healthy node with the lowest EWMA RTT;
+   * `round-robin` distributes across healthy nodes via smooth weighted round-robin.
+   */
+  poolRoutingPolicy: vol(z.union(POOL_ROUTING_POLICIES).default('priority')),
 })
 
 export {
+  DEFAULT_POOL_ROUTING_POLICY,
   DEFAULT_TEST_URL,
+  POOL_ROUTING_POLICIES,
   normalizeHeartbeatConfig,
+  normalizePoolRoutingPolicy,
   type DefaultProxyValue,
   type HeartbeatConfig,
+  type PoolRoutingPolicy,
   type ProviderProxyRouteValue,
 } from './schema-defaults.js'
 
@@ -293,6 +307,7 @@ export interface ConfigShape {
   searchProxyProfileId: string
   retryAttempts: number
   retryBackoffBaseMs: number
+  poolRoutingPolicy: PoolRoutingPolicy
 }
 
 /** Read a schemastery-parsed object's plain value, whichever shape it takes. */

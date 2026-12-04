@@ -9,12 +9,15 @@
 
 import {
   PROTOCOLS,
+  normalizePoolRoutingPolicy,
   type DefaultProxyValue as ProfileValue,
+  type PoolRoutingPolicy,
   type Protocol,
   type ProviderProxyRouteValue as RouteValue,
 } from './schema-defaults.js'
+import type { NodeLeaderboardEntry } from './dashboard.js'
 
-export type { ProfileValue, Protocol, RouteValue }
+export type { NodeLeaderboardEntry, PoolRoutingPolicy, ProfileValue, Protocol, RouteValue }
 
 /** The provider rows we know about, and which of them are actually live. */
 export type ProviderRow = { id: string; name: string; live: boolean }
@@ -29,6 +32,8 @@ export type LastUse = {
   code?: string
   fallback?: boolean
   failoverProfileId?: string
+  /** Selected node profile ID under non-failover load-balancing (N27). */
+  selectedProfileId?: string
   /** Retry attempts consumed by the request that produced this outcome (N29). */
   retries?: number
 }
@@ -80,6 +85,8 @@ export type Catalog = {
   heartbeat?: Record<string, HeartbeatState>
   search?: SearchTraffic
   bypassAll?: boolean
+  poolRoutingPolicy?: PoolRoutingPolicy
+  nodes?: NodeLeaderboardEntry[]
   environmentProxy?: DetectedProxy | null
   error?: string
   llmAvailable?: boolean
@@ -346,6 +353,9 @@ export async function fetchCatalog(): Promise<Catalog> {
         ...(typeof entry.failoverProfileId === 'string' && entry.failoverProfileId.length > 0
           ? { failoverProfileId: entry.failoverProfileId }
           : {}),
+        ...(typeof entry.selectedProfileId === 'string' && entry.selectedProfileId.length > 0
+          ? { selectedProfileId: entry.selectedProfileId }
+          : {}),
         ...(typeof entry.retries === 'number' && Number.isFinite(entry.retries) && entry.retries > 0
           ? { retries: Math.floor(entry.retries) }
           : {}),
@@ -387,6 +397,10 @@ export async function fetchCatalog(): Promise<Catalog> {
     }
   }
   const bypassAll = body?.bypassAll === true
+  const poolRoutingPolicy = normalizePoolRoutingPolicy(body?.poolRoutingPolicy)
+  const nodes: NodeLeaderboardEntry[] = Array.isArray(body?.nodes)
+    ? body.nodes.filter((n: any) => n && typeof n.id === 'string' && typeof n.proxyOrigin === 'string')
+    : []
   const llmAvailable = body?.llmAvailable === true
   const search = normalizeSearchTraffic(body?.search)
   return {
@@ -399,6 +413,8 @@ export async function fetchCatalog(): Promise<Catalog> {
     ...(search === undefined ? {} : { search }),
     environmentProxy,
     bypassAll,
+    poolRoutingPolicy,
+    nodes,
     llmAvailable,
   }
 }

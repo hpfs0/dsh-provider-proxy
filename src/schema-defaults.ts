@@ -83,3 +83,15 @@ export function normalizeRetryBackoffBaseMs(raw: unknown): number {
   if (!Number.isFinite(value) || value < 0) return 200
   return Math.floor(value)
 }
+
+/** Multi-node proxy pool routing policies (N27). */
+export const POOL_ROUTING_POLICIES = ['priority', 'lowest-latency', 'round-robin'] as const
+export type PoolRoutingPolicy = (typeof POOL_ROUTING_POLICIES)[number]
+export const DEFAULT_POOL_ROUTING_POLICY: PoolRoutingPolicy = 'priority'
+
+/** Normalize `poolRoutingPolicy` to a valid policy (default `'priority'`). */
+export function normalizePoolRoutingPolicy(raw: unknown): PoolRoutingPolicy {
+  return POOL_ROUTING_POLICIES.includes(raw as PoolRoutingPolicy)
+    ? (raw as PoolRoutingPolicy)
+    : DEFAULT_POOL_ROUTING_POLICY
+}

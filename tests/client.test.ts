@@ -9157,3 +9157,90 @@ test('v1.4.2: explicit snapshot bypassAll=false takes precedence over stale cata
     restore()
   }
 })
+
+test('N27: dashboard renders node leaderboard and card one-click policy switcher updates poolRoutingPolicy', async () => {
+  const { mod, restore } = loadBundle(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      providers: [{ id: 'openai', name: 'OpenAI', live: true }],
+      poolRoutingPolicy: 'priority',
+      nodes: [
+        {
+          id: 'Node-B',
+          label: 'Node-B',
+          proxyOrigin: 'http://127.0.0.1:7892',
+          ewmaMs: 42,
+          ewmaFormatted: '42 ms',
+          hits: 8,
+          trafficSharePct: 80,
+          trafficShareFormatted: '80%',
+          healthScore: 100,
+          recommendation: 'recommended',
+          status: 'healthy',
+          breakerState: 'closed',
+        },
+        {
+          id: 'Node-A',
+          label: 'Node-A',
+          proxyOrigin: 'http://127.0.0.1:7891',
+          ewmaMs: 420,
+          ewmaFormatted: '420 ms',
+          hits: 2,
+          trafficSharePct: 20,
+          trafficShareFormatted: '20%',
+          healthScore: 89,
+          recommendation: 'recommended',
+          status: 'healthy',
+          breakerState: 'closed',
+        },
+      ],
+    }),
+  }))
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        poolRoutingPolicy: 'priority',
+        providers: {
+          openai: {
+            enabled: true,
+            profileId: 'Node-A',
+            enableProxyFailover: true,
+            backupProfileIds: ['Node-B'],
+          },
+        },
+        proxyProfiles: {
+          'Node-A': { protocol: 'http', host: '127.0.0.1', port: 7891 },
+          'Node-B': { protocol: 'http', host: '127.0.0.1', port: 7892 },
+        },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    const tree = render()
+    const allText = textsOf(tree).join(' ')
+    assert.ok(allText.includes('节点健康与延迟天梯榜'), 'leaderboard title is rendered')
+    assert.ok(allText.includes('Node-B'), 'node B appears in leaderboard')
+    assert.ok(allText.includes('42 ms'), 'EWMA latency appears in leaderboard')
+    assert.ok(allText.includes('80%'), 'traffic share appears in leaderboard')
+
+    // One-click strategy switcher on the card
+    const card = cardFor(tree, 'openai')
+    const lowestLatencyBtn = findButtons(card).find(b => textsOf(b).includes('最低时延'))
+    assert.ok(lowestLatencyBtn, 'card renders one-click lowest-latency policy button')
+    assert.equal(lowestLatencyBtn.props['aria-pressed'], false)
+    lowestLatencyBtn.props.onClick()
+    await writeSettle()
+
+    const write = harness.writes.find(w =>
+      w.ops.some(op => op.path[0] === 'poolRoutingPolicy' && op.value === 'lowest-latency'),
+    )
+    assert.ok(write, 'clicking card policy chip persists poolRoutingPolicy')
+    const updatedCard = cardFor(render(), 'openai')
+    const updatedBtn = findButtons(updatedCard).find(b => textsOf(b).includes('最低时延'))
+    assert.equal(updatedBtn?.props['aria-pressed'], true)
+  } finally {
+    restore()
+  }
+})

@@ -20,7 +20,9 @@ import { acquireFetchRouter, causesOf, type DispatcherLike } from './fetch-route
 import {
   buildRouteEntry,
   closeTable,
+  createLatencyTracker,
   createProxyTable,
+  endpointDisplayOrigin,
   routeCheckIdentity,
   routeFingerprint,
   routeStateDecision,
@@ -30,11 +32,14 @@ import {
 import {
   DEFAULT_TEST_URL,
   normalizeHeartbeatConfig,
+  normalizePoolRoutingPolicy,
   normalizeRetryAttempts,
   normalizeRetryBackoffBaseMs,
   type DefaultProxyValue,
+  type PoolRoutingPolicy,
   type ProviderProxyRouteValue,
 } from './schema-defaults.js'
+import { buildNodeLeaderboard, type NodeHealthInput, type NodeLeaderboardEntry } from './dashboard.js'
 import { normalizeDefaultProxy } from './config.js'
 import { detectProxyEnv } from './proxy-env.js'
 import { effectiveRoute, type ProfileMap } from './presets.js'
@@ -133,6 +138,8 @@ interface ProxyConfig {
   readonly retryAttempts?: unknown
   /** Base delay in ms for Full Jitter exponential backoff (default 200) (N29). */
   readonly retryBackoffBaseMs?: unknown
+  /** Multi-node routing policy (`priority` | `lowest-latency` | `round-robin`) (N27). */
+  readonly poolRoutingPolicy?: unknown
 }
 
 /** Unwrap a schemastery `.volatile()` fiber field: `.get()` when present, else the raw value. */
@@ -209,6 +216,10 @@ function plainRetryAttempts(config: ProxyConfig | undefined): number {
 
 function plainRetryBackoffBaseMs(config: ProxyConfig | undefined): number {
   return normalizeRetryBackoffBaseMs(fiberValue(config?.retryBackoffBaseMs))
+}
+
+function plainPoolRoutingPolicy(config: ProxyConfig | undefined): PoolRoutingPolicy {
+  return normalizePoolRoutingPolicy(fiberValue(config?.poolRoutingPolicy))
 }
 
 /**
@@ -331,6 +342,8 @@ export function apply(ctx: any, config?: ProxyConfig): void {
   const heartbeatStates = new Map<string, HeartbeatState>()
   /** Timestamp of primary failure per provider for active-standby failback cooldown (N26). */
   const primaryFailures = new Map<string, number>()
+  /** Shared EWMA latency and smooth round-robin tracker (N27). */
+  const latencyTracker = createLatencyTracker()
   /** Whether a `web` service exists, i.e. whether the reserved route has anything to carry. */
   let webAvailable = false
 
@@ -399,6 +412,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       code?: string
       fallback?: boolean
       failoverProfileId?: string
+      selectedProfileId?: string
       retries?: number
     }
   >()
@@ -412,7 +426,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
   const settle = (provider: string, token: number | undefined) => (
     ok: boolean,
     detail: unknown,
-    meta?: { fallback?: boolean; failoverProfileId?: string; retries?: number },
+    meta?: { fallback?: boolean; failoverProfileId?: string; selectedProfileId?: string; retries?: number },
   ): void => {
     if (routeStates.get(provider)?.token !== token) return
     const previous = lastUse.get(provider)
@@ -441,6 +455,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         ok,
         code: ok ? String((detail as { status?: unknown } | undefined)?.status ?? '') : failureCodeOf(detail),
         ...(meta?.fallback ? { fallback: true } : {}),
+        ...(meta?.selectedProfileId ? { selectedProfileId: meta.selectedProfileId } : {}),
         ...(meta?.retries ? { retries: meta.retries } : {}),
       })
       if (ok) {
@@ -458,11 +473,19 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     }
   }
 
-  /** Shared RouterStore wiring for failover cooldown and global retry/bypass flags. */
+  /** Shared RouterStore wiring for failover cooldown, latency routing, and global retry/bypass flags. */
   const buildRouterStoreBase = (failoverKey: string, route: RouteEntry, release: () => void) => ({
     dispatcher: route.dispatcher,
-    standbyDispatchers: route.standbyDispatchers,
+    standbyDispatchers: route.standbyDispatchers.map(s => ({
+      profileId: s.profileId,
+      dispatcher: s.dispatcher,
+      proxyOrigin: s.proxyOrigin,
+      nodeKey: s.proxyOrigin,
+    })),
     enableProxyFailover: route.enableProxyFailover,
+    poolRoutingPolicy: plainPoolRoutingPolicy(config),
+    primaryNodeKey: route.proxyOrigin,
+    latencyTracker,
     failbackCooldownMs: 10_000,
     isPrimaryFailed: () => {
       const failedAt = primaryFailures.get(failoverKey)
@@ -1133,6 +1156,9 @@ export function apply(ctx: any, config?: ProxyConfig): void {
             outcome.viaProxy === true &&
             (checkToken === undefined || routeStates.get(provider)?.token === checkToken)
           ) {
+            if (typeof outcome.ms === 'number') {
+              latencyTracker.recordSuccess(route.proxyOrigin, outcome.ms, Date.now(), false)
+            }
             heartbeatStates.set(provider, {
               status: 'healthy',
               lastCheckAt: Date.now(),
@@ -1145,6 +1171,15 @@ export function apply(ctx: any, config?: ProxyConfig): void {
           return { ...outcome, targetSource: source }
         }
         last = outcome
+        if (
+          !closed &&
+          saved?.enabled === true &&
+          outcome.viaProxy === true &&
+          outcome.kind !== 'target' &&
+          (checkToken === undefined || routeStates.get(provider)?.token === checkToken)
+        ) {
+          latencyTracker.recordFailure(route.proxyOrigin, Date.now(), false)
+        }
         // 407 is about the PROXY, not the target: another candidate would ask the
         // same question and get the same answer.
         if (outcome.kind === 'proxy-auth') break
@@ -1179,10 +1214,10 @@ export function apply(ctx: any, config?: ProxyConfig): void {
   const probeHeartbeatTarget = async (
     target: string,
     route: RouteEntry,
-  ): Promise<{ ok: boolean; latencyMs: number; error?: string }> => {
+  ): Promise<{ ok: boolean; latencyMs: number; viaProxy: boolean; error?: string }> => {
     const prepared = prepareProbeTarget(target, route)
     if (!prepared.ok) {
-      return { ok: false, latencyMs: 0, error: 'INVALID_URL' }
+      return { ok: false, latencyMs: 0, viaProxy: false, error: 'INVALID_URL' }
     }
     const { viaProxy, requestTarget: cleanTarget } = prepared
     const started = performance.now()
@@ -1203,16 +1238,16 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       void (response as any).body?.cancel().catch(() => {})
       const ms = Math.round(performance.now() - started)
       if (viaProxy && response.status === 407) {
-        return { ok: false, latencyMs: ms, error: 'HTTP_407' }
+        return { ok: false, latencyMs: ms, viaProxy, error: 'HTTP_407' }
       }
       if (response.status < 500) {
-        return { ok: true, latencyMs: ms }
+        return { ok: true, latencyMs: ms, viaProxy }
       }
-      return { ok: false, latencyMs: ms, error: `HTTP_${response.status}` }
+      return { ok: false, latencyMs: ms, viaProxy, error: `HTTP_${response.status}` }
     } catch (error) {
       const ms = Math.round(performance.now() - started)
       const code = failureCodeOf(error)
-      return { ok: false, latencyMs: ms, error: code }
+      return { ok: false, latencyMs: ms, viaProxy, error: code }
     }
   }
 
@@ -1270,6 +1305,13 @@ export function apply(ctx: any, config?: ProxyConfig): void {
             continue
           }
           const currentRecord = heartbeatStates.get(provider)
+          if (result.viaProxy) {
+            if (result.ok) {
+              latencyTracker.recordSuccess(route.proxyOrigin, result.latencyMs, Date.now(), false)
+            } else {
+              latencyTracker.recordFailure(route.proxyOrigin, Date.now(), false)
+            }
+          }
           if (result.ok) {
             heartbeatStates.set(provider, {
               status: 'healthy',
@@ -1567,6 +1609,55 @@ export function apply(ctx: any, config?: ProxyConfig): void {
   }
 
 
+  const buildNodesSnapshot = (): NodeLeaderboardEntry[] => {
+    const byOrigin = new Map<string, NodeHealthInput>()
+    const registerNode = (id: string, label: string, proxyOrigin: string, statusHint?: 'unreachable') => {
+      const existing = byOrigin.get(proxyOrigin)
+      const tracked = latencyTracker.snapshot(proxyOrigin)
+      if (existing !== undefined) {
+        if (statusHint === 'unreachable') existing.status = 'unreachable'
+        return
+      }
+      byOrigin.set(proxyOrigin, {
+        id,
+        label,
+        proxyOrigin,
+        ewmaMs: tracked?.ewmaMs ?? null,
+        lastLatencyMs: tracked?.lastLatencyMs ?? null,
+        samples: tracked?.samples ?? 0,
+        hits: tracked?.hits ?? 0,
+        successes: tracked?.successes ?? 0,
+        failures: tracked?.failures ?? 0,
+        consecutiveFailures: tracked?.consecutiveFailures ?? 0,
+        ...(statusHint === 'unreachable' ? { status: 'unreachable' } : {}),
+      })
+    }
+
+    const profiles = plainProfiles(config)
+    for (const [profileName, preset] of Object.entries(profiles)) {
+      const origin = endpointDisplayOrigin(preset)
+      if (origin !== undefined) registerNode(profileName, profileName, origin)
+    }
+
+    const defaultOrigin = endpointDisplayOrigin(plainDefaultProxy(config))
+    if (defaultOrigin !== undefined) {
+      registerNode('__default__', '默认预设 (Default)', defaultOrigin)
+    }
+
+    for (const entry of current.values()) {
+      const hbUnreachable =
+        plainHeartbeatEnabled(config) && heartbeatStates.get(entry.provider)?.status === 'unreachable'
+          ? 'unreachable'
+          : undefined
+      registerNode(entry.primaryProfileId ?? entry.provider, entry.primaryProfileId ?? entry.provider, entry.proxyOrigin, hbUnreachable)
+      for (const standby of entry.standbyDispatchers) {
+        registerNode(standby.profileId, standby.profileId, standby.proxyOrigin)
+      }
+    }
+
+    return buildNodeLeaderboard([...byOrigin.values()])
+  }
+
   // The page reads this same-origin JSON endpoint for the provider list. Mounted
   // inside an optional child so a composition without a web server still runs.
   ctx.inject?.(['webServer'], (wctx: any) => {
@@ -1580,6 +1671,8 @@ export function apply(ctx: any, config?: ProxyConfig): void {
               ...catalog(),
               environment: { proxy: environmentProxyOf() ?? null },
               bypassAll: plainBypassAll(config),
+              poolRoutingPolicy: plainPoolRoutingPolicy(config),
+              nodes: buildNodesSnapshot(),
               problems: Object.fromEntries(
                 [...problems].map(([id, message]) => [id, bareMessage(message)]),
               ),
@@ -1609,6 +1702,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         path: '/dsh-provider-proxy/reset-hits',
         handler: (_req: any, res: any) => {
           hits.clear()
+          latencyTracker.resetHits()
           // The search counters are the same kind of record as `hits`, so the
           // one Reset button clears both; the strategy and the plan are
           // configuration, not history, and stay.
@@ -1974,6 +2068,8 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         proxyOrigin: entry.proxyOrigin,
       })),
       bypassAll: plainBypassAll(config),
+      poolRoutingPolicy: plainPoolRoutingPolicy(config),
+      nodes: buildNodesSnapshot(),
       problems: Object.fromEntries(problems),
       hits: Object.fromEntries(hits),
       lastUse: Object.fromEntries(lastUse),
@@ -2026,15 +2122,30 @@ export {
   type SearchSplitConfig,
 } from './search-split.js'
 export {
+  EWMA_ALPHA,
   buildDecide,
   buildRouteEntry,
+  createLatencyTracker,
   createProxyTable,
   closeTable,
+  endpointDisplayOrigin,
   proxyUrl,
   routeFingerprint,
   routeStateDecision,
+  updateEwmaRtt,
 } from './proxy-table.js'
-export { Config, ProviderProxyRoute, DefaultProxy, normalizeRoute, normalizeDefaultProxy, PROTOCOLS } from './config.js'
+export {
+  Config,
+  DEFAULT_POOL_ROUTING_POLICY,
+  POOL_ROUTING_POLICIES,
+  ProviderProxyRoute,
+  DefaultProxy,
+  normalizePoolRoutingPolicy,
+  normalizeRoute,
+  normalizeDefaultProxy,
+  PROTOCOLS,
+  type PoolRoutingPolicy,
+} from './config.js'
 export { defaultProxyProblem, proxyHostProblem } from './proxy-address.js'
 export { PROXY_CLIENT_PRESETS, proxyClientPreset } from './proxy-clients.js'
 export { detectProxyEnv, parseProxyEnvValue } from './proxy-env.js'
@@ -2076,11 +2187,17 @@ export {
 } from './presets.js'
 
 export {
+  buildNodeLeaderboard,
   calculateCoverage,
+  calculateNodeHealthScore,
   calculateObservabilityMetrics,
   calculateTotalHits,
   calculateTrafficSplit,
   formatNumber,
   countUnreachableProviders,
+  type NodeHealthInput,
+  type NodeHealthStatus,
+  type NodeLeaderboardEntry,
+  type NodeRecommendation,
 } from './dashboard.js'
 export { normalizeHeartbeatConfig, type HeartbeatConfig } from './config.js'

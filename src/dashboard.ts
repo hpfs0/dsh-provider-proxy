@@ -325,3 +325,173 @@ export function calculateTrafficSplit(
 
   return { total, reasoning, search: searchProxied, directSearch, formatted }
 }
+
+export type NodeHealthStatus = 'healthy' | 'degraded' | 'unreachable' | 'open' | 'half-open' | 'idle'
+export type NodeRecommendation = 'recommended' | 'good' | 'fair' | 'poor' | 'idle'
+
+export interface NodeHealthInput {
+  id: string
+  label: string
+  proxyOrigin: string
+  ewmaMs: number | null
+  lastLatencyMs?: number | null
+  samples?: number
+  hits?: number
+  successes?: number
+  failures?: number
+  consecutiveFailures?: number
+  status?: NodeHealthStatus
+  breakerState?: 'closed' | 'open' | 'half-open'
+  cooldownRemainingMs?: number
+}
+
+export interface NodeLeaderboardEntry {
+  id: string
+  label: string
+  proxyOrigin: string
+  ewmaMs: number | null
+  ewmaFormatted: string
+  hits: number
+  trafficSharePct: number
+  trafficShareFormatted: string
+  healthScore: number
+  recommendation: NodeRecommendation
+  status: NodeHealthStatus
+  breakerState: 'closed' | 'open' | 'half-open'
+  cooldownRemainingMs?: number
+}
+
+/**
+ * Compute a 0..100 health score and recommendation tier for one proxy node (N27).
+ * Combines EWMA latency, error rate, consecutive failures, and breaker/heartbeat state.
+ */
+export function calculateNodeHealthScore(input: NodeHealthInput): {
+  score: number
+  recommendation: NodeRecommendation
+  status: NodeHealthStatus
+} {
+  const samples = Math.max(0, Math.floor(input.samples ?? 0))
+  const hits = Math.max(0, Math.floor(input.hits ?? 0))
+  const successes = Math.max(0, Math.floor(input.successes ?? 0))
+  const failures = Math.max(0, Math.floor(input.failures ?? 0))
+  const consecutiveFailures = Math.max(0, Math.floor(input.consecutiveFailures ?? 0))
+  const breakerState = input.breakerState ?? 'closed'
+
+  if (breakerState === 'open' || input.status === 'open') {
+    return { score: 0, recommendation: 'poor', status: 'open' }
+  }
+  if (input.status === 'unreachable') {
+    return { score: 0, recommendation: 'poor', status: 'unreachable' }
+  }
+  if (breakerState === 'half-open' || input.status === 'half-open') {
+    return { score: 45, recommendation: 'fair', status: 'half-open' }
+  }
+  if (samples === 0 && failures === 0 && hits === 0 && input.ewmaMs === null) {
+    return { score: 100, recommendation: 'idle', status: 'idle' }
+  }
+
+  let score = 100
+  const ewma = input.ewmaMs
+  if (typeof ewma === 'number' && Number.isFinite(ewma) && ewma >= 0) {
+    if (ewma > 1500) {
+      const extra = Math.min(20, ((ewma - 1500) / 1500) * 20)
+      score -= 40 + extra
+    } else if (ewma > 500) {
+      score -= 15 + ((ewma - 500) / 1000) * 25
+    } else if (ewma > 200) {
+      score -= ((ewma - 200) / 300) * 15
+    }
+  }
+
+  const totalOutcomes = successes + failures
+  if (totalOutcomes > 0) {
+    score -= (failures / totalOutcomes) * 35
+  }
+  score -= Math.min(30, consecutiveFailures * 10)
+
+  const clamped = Math.max(0, Math.min(100, Math.round(score)))
+  const degraded =
+    input.status === 'degraded' ||
+    consecutiveFailures > 0 ||
+    (typeof ewma === 'number' && ewma > 1500) ||
+    clamped < 65
+  const status: NodeHealthStatus = degraded ? 'degraded' : 'healthy'
+  const recommendation: NodeRecommendation =
+    clamped >= 85 ? 'recommended' : clamped >= 65 ? 'good' : clamped >= 40 ? 'fair' : 'poor'
+
+  return { score: clamped, recommendation, status }
+}
+
+function statusSortRank(status: NodeHealthStatus): number {
+  switch (status) {
+    case 'healthy':
+      return 0
+    case 'degraded':
+      return 1
+    case 'half-open':
+      return 2
+    case 'idle':
+      return 3
+    case 'unreachable':
+      return 4
+    case 'open':
+      return 5
+  }
+}
+
+/**
+ * Build the sorted Node Health & Latency Leaderboard for the Dashboard (N27).
+ */
+export function buildNodeLeaderboard(
+  nodes: readonly NodeHealthInput[],
+  _isZh = true,
+): NodeLeaderboardEntry[] {
+  let totalHits = 0
+  for (const node of nodes) {
+    if (typeof node.hits === 'number' && Number.isFinite(node.hits) && node.hits > 0) {
+      totalHits += Math.floor(node.hits)
+    }
+  }
+
+  const entries: NodeLeaderboardEntry[] = nodes.map(node => {
+    const hits = typeof node.hits === 'number' && Number.isFinite(node.hits) && node.hits > 0
+      ? Math.floor(node.hits)
+      : 0
+    const trafficSharePct = totalHits > 0 ? Math.round((hits / totalHits) * 1000) / 10 : 0
+    const ewmaMs =
+      typeof node.ewmaMs === 'number' && Number.isFinite(node.ewmaMs) && node.ewmaMs >= 0
+        ? Math.round(node.ewmaMs * 10) / 10
+        : null
+    const health = calculateNodeHealthScore(node)
+    return {
+      id: node.id,
+      label: node.label,
+      proxyOrigin: node.proxyOrigin,
+      ewmaMs,
+      ewmaFormatted: ewmaMs === null ? '- ms' : `${Math.round(ewmaMs)} ms`,
+      hits,
+      trafficSharePct,
+      trafficShareFormatted: `${Number.isInteger(trafficSharePct) ? String(trafficSharePct) : trafficSharePct.toFixed(1)}%`,
+      healthScore: health.score,
+      recommendation: health.recommendation,
+      status: health.status,
+      breakerState: node.breakerState ?? 'closed',
+      ...(typeof node.cooldownRemainingMs === 'number' && node.cooldownRemainingMs > 0
+        ? { cooldownRemainingMs: Math.ceil(node.cooldownRemainingMs) }
+        : {}),
+    }
+  })
+
+  entries.sort((a, b) => {
+    const rankDiff = statusSortRank(a.status) - statusSortRank(b.status)
+    if (rankDiff !== 0) return rankDiff
+    if (a.healthScore !== b.healthScore) return b.healthScore - a.healthScore
+    if (a.ewmaMs !== null && b.ewmaMs !== null && a.ewmaMs !== b.ewmaMs) return a.ewmaMs - b.ewmaMs
+    if (a.ewmaMs !== null && b.ewmaMs === null) return -1
+    if (a.ewmaMs === null && b.ewmaMs !== null) return 1
+    if (a.hits !== b.hits) return b.hits - a.hits
+    return a.label.localeCompare(b.label)
+  })
+
+  return entries
+}

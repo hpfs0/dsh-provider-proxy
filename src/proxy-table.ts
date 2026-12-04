@@ -52,7 +52,17 @@ export interface RouteEntry {
   enableProxyFailover: boolean
   /** Standby dispatchers ready to take over on primary failure (N26). */
   standbyDispatchers: StandbyRouteEntry[]
+  /** Resolved primary preset ID (`__default__` for shared default, undefined for own) (N27). */
+  primaryProfileId?: string
 }
+
+export {
+  EWMA_ALPHA,
+  createLatencyTracker,
+  updateEwmaRtt,
+  type LatencyTracker,
+  type NodeLatencyStats,
+} from './latency-routing.js'
 
 /** The routing inputs that make one route's `lastUse` meaningful. */
 export interface RouteFingerprintInput {
@@ -474,6 +484,13 @@ export function buildRouteEntry(
     }
   }
 
+  const primaryProfileId =
+    resolved.binding.kind === 'profile'
+      ? resolved.binding.profileId
+      : resolved.binding.kind === 'default'
+        ? '__default__'
+        : undefined
+
   return {
     ok: true,
     entry: {
@@ -485,6 +502,7 @@ export function buildRouteEntry(
       backupProfileIds: route.backupProfileIds,
       enableProxyFailover: route.enableProxyFailover,
       standbyDispatchers,
+      ...(primaryProfileId !== undefined ? { primaryProfileId } : {}),
     },
   }
 }
@@ -550,6 +568,19 @@ export async function closeTable(entries: Map<string, RouteEntry>): Promise<void
   }
   await Promise.allSettled(closing)
   entries.clear()
+}
+
+export function endpointDisplayOrigin(raw: Partial<DefaultProxyValue> | undefined): string | undefined {
+  try {
+    const normalized = normalizeDefaultProxy(raw)
+    if (!normalized.host || !Number.isInteger(normalized.port) || normalized.port < 1 || normalized.port > 65535) {
+      return undefined
+    }
+    const route = withEndpoint({}, normalized) as ProviderProxyRouteValue
+    return displayOrigin(route, proxyUrl(route))
+  } catch {
+    return undefined
+  }
 }
 
 export { proxyUrl }

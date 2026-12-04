@@ -36,6 +36,8 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Request as UndiciRequest, fetch as undiciFetch } from 'undici'
+import { normalizePoolRoutingPolicy, type PoolRoutingPolicy } from './schema-defaults.js'
+import { createLatencyTracker, type LatencyTracker } from './latency-routing.js'
 
 /** Undici dispatcher, kept structurally typed so this file needs no undici types. */
 export interface DispatcherLike {
@@ -246,12 +248,17 @@ export function fullJitterBackoff(attempt: number, baseMs: number, maxDelayMs = 
 export interface StandbyDispatcher {
   profileId: string
   dispatcher: DispatcherLike
+  proxyOrigin?: string
+  nodeKey?: string
 }
 
 export interface RouterStore {
   dispatcher: DispatcherLike
   standbyDispatchers?: readonly StandbyDispatcher[]
   enableProxyFailover?: boolean
+  poolRoutingPolicy?: PoolRoutingPolicy
+  primaryNodeKey?: string
+  latencyTracker?: LatencyTracker
   failbackCooldownMs?: number
   isPrimaryFailed?: () => boolean
   markPrimaryFailed?: () => void
@@ -282,7 +289,11 @@ export interface RouterStore {
    * unclassified so the caller can name the failure with whatever error
    * vocabulary it already has.
    */
-  onSettle?: (ok: boolean, detail: unknown, meta?: { fallback?: boolean; failoverProfileId?: string; retries?: number }) => void
+  onSettle?: (
+    ok: boolean,
+    detail: unknown,
+    meta?: { fallback?: boolean; failoverProfileId?: string; selectedProfileId?: string; retries?: number },
+  ) => void
   /**
    * Decide whether one request is proxied or sent directly, given its target
    * host (`undefined` when the input carries no parsable URL). Absent means
@@ -325,6 +336,9 @@ interface RouterState {
   originalFetch: typeof globalThis.fetch
   routedFetch: typeof globalThis.fetch
   descriptor?: PropertyDescriptor
+  latencyTracker: LatencyTracker
+  dispatcherKeys: WeakMap<DispatcherLike, string>
+  nextDispatcherId: number
 }
 
 /**
@@ -414,6 +428,19 @@ function installSharedRouter(): RouterState {
   }
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'fetch')
 
+  const defaultLatencyTracker = createLatencyTracker()
+  const dispatcherKeys = new WeakMap<DispatcherLike, string>()
+  let nextDispatcherId = 1
+  const nodeKeyFor = (dispatcher: DispatcherLike, explicit?: string): string => {
+    if (typeof explicit === 'string' && explicit.length > 0) return explicit
+    let key = dispatcherKeys.get(dispatcher)
+    if (key === undefined) {
+      key = `disp:${nextDispatcherId++}`
+      dispatcherKeys.set(dispatcher, key)
+    }
+    return key
+  }
+
   const routedFetch = function routedFetch(
     this: unknown,
     input: Parameters<typeof globalThis.fetch>[0],
@@ -470,34 +497,43 @@ function installSharedRouter(): RouterState {
     }
 
     type Candidate =
-      | { kind: 'primary'; dispatcher: DispatcherLike }
-      | { kind: 'standby'; profileId: string; dispatcher: DispatcherLike }
+      | { kind: 'primary'; dispatcher: DispatcherLike; nodeKey: string; isHealthy: boolean }
+      | { kind: 'standby'; profileId: string; dispatcher: DispatcherLike; nodeKey: string; isHealthy: boolean }
 
+    const policy = normalizePoolRoutingPolicy(active.poolRoutingPolicy)
+    const tracker = active.latencyTracker ?? defaultLatencyTracker
     const isPrimaryDown = checkPrimaryFailed()
-    const candidates: Candidate[] = []
+    const rawCandidates: Candidate[] = []
     const hasStandbys =
       active.enableProxyFailover === true &&
       Array.isArray(active.standbyDispatchers) &&
       active.standbyDispatchers.length > 0
 
-    if (!hasStandbys) {
-      candidates.push({ kind: 'primary', dispatcher: active.dispatcher })
-    } else if (isPrimaryDown) {
-      // In cooldown: prioritize standby proxies first; try primary as last resort before direct fallback.
+    const primaryNodeKey = nodeKeyFor(active.dispatcher, active.primaryNodeKey)
+    rawCandidates.push({
+      kind: 'primary',
+      dispatcher: active.dispatcher,
+      nodeKey: primaryNodeKey,
+      isHealthy: !isPrimaryDown,
+    })
+    if (hasStandbys) {
       for (const s of active.standbyDispatchers!) {
-        candidates.push({ kind: 'standby', profileId: s.profileId, dispatcher: s.dispatcher })
-      }
-      candidates.push({ kind: 'primary', dispatcher: active.dispatcher })
-    } else {
-      // Not in cooldown: primary first, then standbys.
-      candidates.push({ kind: 'primary', dispatcher: active.dispatcher })
-      for (const s of active.standbyDispatchers!) {
-        candidates.push({ kind: 'standby', profileId: s.profileId, dispatcher: s.dispatcher })
+        rawCandidates.push({
+          kind: 'standby',
+          profileId: s.profileId,
+          dispatcher: s.dispatcher,
+          nodeKey: nodeKeyFor(s.dispatcher, s.nodeKey ?? s.proxyOrigin ?? s.profileId),
+          isHealthy: true,
+        })
       }
     }
 
+    const candidates = tracker.selectCandidates(policy, primaryNodeKey, rawCandidates)
+
     let isFallback = false
     let failoverProfileId: string | undefined
+    let selectedProfileId: string | undefined
+    let primaryFailedThisCall = false
 
     const maxRetries = Math.max(0, Math.min(3, active.retryAttempts ?? 0))
     const baseBackoffMs = active.retryBackoffBaseMs ?? 200
@@ -511,11 +547,13 @@ function installSharedRouter(): RouterState {
         const candidate = candidates[i]
         while (true) {
           let retry5xxDelay: number | undefined
+          const attemptStarted = performance.now()
           try {
             const response = await undiciFetch(undiciCall.target as never, {
               ...(undiciCall.init ?? {}),
               dispatcher: candidate.dispatcher as never,
             } as never)
+            const elapsedMs = Math.max(0, performance.now() - attemptStarted)
 
             // N29: HTTP 502/503/504 retryable if body is replayable and retries remain
             if (
@@ -525,6 +563,7 @@ function installSharedRouter(): RouterState {
               isIdempotentRequest(input, init) &&
               canReplayRequest(input, init)
             ) {
+              tracker.recordFailure(candidate.nodeKey, Date.now(), true)
               if (signal?.aborted) throw abortError(signal)
               totalRetries += 1
               active.onRetry?.(totalRetries, response)
@@ -533,23 +572,41 @@ function installSharedRouter(): RouterState {
               } catch {}
               retry5xxDelay = fullJitterBackoff(totalRetries - 1, baseBackoffMs)
             } else {
+              const responseOk =
+                typeof response?.status === 'number'
+                  ? response.status < 500 && response.status !== 407
+                  : true
+              if (responseOk) {
+                tracker.recordSuccess(candidate.nodeKey, elapsedMs, Date.now(), true)
+              } else {
+                tracker.recordFailure(candidate.nodeKey, Date.now(), true)
+              }
               if (candidate.kind === 'primary') {
                 setPrimaryRecovered()
               } else {
-                failoverProfileId = candidate.profileId
-                active.onFailover?.(candidate.profileId)
+                selectedProfileId = candidate.profileId
+                if (policy === 'priority' || isPrimaryDown || primaryFailedThisCall) {
+                  failoverProfileId = candidate.profileId
+                  active.onFailover?.(candidate.profileId)
+                }
               }
               return response
             }
           } catch (error: unknown) {
             lastError = error
+            if (!signal?.aborted) {
+              tracker.recordFailure(candidate.nodeKey, Date.now(), true)
+            }
             if (!isNetworkFailoverError(error)) throw error
             if (!canReplayRequest(input, init)) {
               // The request body cannot be sent twice, so this request cannot
               // fail over — but the primary is demonstrably down. Record it so
               // the NEXT request (including a new streaming upload) starts with
               // the standbys instead of hitting the dead node again.
-              if (candidate.kind === 'primary') setPrimaryFailed()
+              if (candidate.kind === 'primary') {
+                setPrimaryFailed()
+                primaryFailedThisCall = true
+              }
               throw error
             }
 
@@ -565,6 +622,7 @@ function installSharedRouter(): RouterState {
 
             if (candidate.kind === 'primary') {
               setPrimaryFailed()
+              primaryFailedThisCall = true
             }
             break
           }
@@ -597,9 +655,20 @@ function installSharedRouter(): RouterState {
         .then(
           (response: any) => {
             const ok = typeof response?.status === 'number' ? response.status < 500 : true
-            settle(ok, response, { fallback: isFallback, failoverProfileId, retries: totalRetries })
+            settle(ok, response, {
+              fallback: isFallback,
+              failoverProfileId,
+              selectedProfileId,
+              retries: totalRetries,
+            })
           },
-          (error: unknown) => settle(false, error, { fallback: isFallback, failoverProfileId, retries: totalRetries }),
+          (error: unknown) =>
+            settle(false, error, {
+              fallback: isFallback,
+              failoverProfileId,
+              selectedProfileId,
+              retries: totalRetries,
+            }),
         )
         .catch(() => undefined)
     }
@@ -619,7 +688,16 @@ function installSharedRouter(): RouterState {
     value: routedFetch,
   })
 
-  const state: RouterState = { owners: 1, storage, originalFetch, routedFetch, descriptor }
+  const state: RouterState = {
+    owners: 1,
+    storage,
+    originalFetch,
+    routedFetch,
+    descriptor,
+    latencyTracker: defaultLatencyTracker,
+    dispatcherKeys,
+    nextDispatcherId,
+  }
   Object.defineProperty(globalThis, STATE_KEY, {
     configurable: true,
     value: state,
