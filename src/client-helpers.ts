@@ -8,8 +8,11 @@
  */
 
 import {
+  DEFAULT_BREAKER_CONFIG,
   PROTOCOLS,
+  normalizeBreakerConfig,
   normalizePoolRoutingPolicy,
+  type BreakerConfig,
   type DefaultProxyValue as ProfileValue,
   type PoolRoutingPolicy,
   type Protocol,
@@ -17,7 +20,8 @@ import {
 } from './schema-defaults.js'
 import type { NodeLeaderboardEntry } from './dashboard.js'
 
-export type { NodeLeaderboardEntry, PoolRoutingPolicy, ProfileValue, Protocol, RouteValue }
+export { DEFAULT_BREAKER_CONFIG, normalizeBreakerConfig }
+export type { BreakerConfig, NodeLeaderboardEntry, PoolRoutingPolicy, ProfileValue, Protocol, RouteValue }
 
 /** The provider rows we know about, and which of them are actually live. */
 export type ProviderRow = { id: string; name: string; live: boolean }
@@ -75,6 +79,18 @@ export type DetectedProxy = {
   hadCredentials: boolean
 }
 
+export type CircuitBreakerInfo = {
+  nodeKey: string
+  state: 'closed' | 'open' | 'half-open'
+  consecutiveFailures: number
+  windowTotal: number
+  windowFailures: number
+  errorRatePct: number
+  cooldownMs: number
+  cooldownRemainingMs: number
+  lastError?: string
+}
+
 /** What the Host endpoint publishes: provider rows, hit counts, rejected routes. */
 export type Catalog = {
   rows: ProviderRow[]
@@ -83,6 +99,7 @@ export type Catalog = {
   problems: Record<string, string>
   lastUse: Record<string, LastUse>
   heartbeat?: Record<string, HeartbeatState>
+  circuitBreakers?: Record<string, CircuitBreakerInfo>
   search?: SearchTraffic
   bypassAll?: boolean
   poolRoutingPolicy?: PoolRoutingPolicy
@@ -396,6 +413,29 @@ export async function fetchCatalog(): Promise<Catalog> {
       }
     }
   }
+  const circuitBreakers: Record<string, CircuitBreakerInfo> = {}
+  const publishedBreakers = body?.circuitBreakers
+  if (publishedBreakers !== null && typeof publishedBreakers === 'object') {
+    for (const [id, raw] of Object.entries(publishedBreakers)) {
+      const entry = raw as any
+      if (
+        entry &&
+        (entry.state === 'closed' || entry.state === 'open' || entry.state === 'half-open')
+      ) {
+        circuitBreakers[id] = {
+          nodeKey: typeof entry.nodeKey === 'string' ? entry.nodeKey : id,
+          state: entry.state,
+          consecutiveFailures: typeof entry.consecutiveFailures === 'number' ? entry.consecutiveFailures : 0,
+          windowTotal: typeof entry.windowTotal === 'number' ? entry.windowTotal : 0,
+          windowFailures: typeof entry.windowFailures === 'number' ? entry.windowFailures : 0,
+          errorRatePct: typeof entry.errorRatePct === 'number' ? entry.errorRatePct : 0,
+          cooldownMs: typeof entry.cooldownMs === 'number' ? entry.cooldownMs : 30_000,
+          cooldownRemainingMs: typeof entry.cooldownRemainingMs === 'number' ? entry.cooldownRemainingMs : 0,
+          ...(typeof entry.lastError === 'string' ? { lastError: entry.lastError } : {}),
+        }
+      }
+    }
+  }
   const bypassAll = body?.bypassAll === true
   const poolRoutingPolicy = normalizePoolRoutingPolicy(body?.poolRoutingPolicy)
   const nodes: NodeLeaderboardEntry[] = Array.isArray(body?.nodes)
@@ -410,6 +450,7 @@ export async function fetchCatalog(): Promise<Catalog> {
     problems,
     lastUse,
     heartbeat,
+    circuitBreakers,
     ...(search === undefined ? {} : { search }),
     environmentProxy,
     bypassAll,

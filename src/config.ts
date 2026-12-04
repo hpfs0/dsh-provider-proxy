@@ -23,8 +23,10 @@ import {
   DEFAULT_TEST_URL,
   POOL_ROUTING_POLICIES,
   PROTOCOLS,
+  normalizeBreakerConfig,
   normalizeHeartbeatConfig,
   normalizePoolRoutingPolicy,
+  type BreakerConfig,
   type DefaultProxyValue,
   type HeartbeatConfig,
   type PoolRoutingPolicy,
@@ -278,14 +280,28 @@ export const Config = z.object({
    * `round-robin` distributes across healthy nodes via smooth weighted round-robin.
    */
   poolRoutingPolicy: vol(z.union(POOL_ROUTING_POLICIES).default('priority')),
+  /**
+   * Per-endpoint circuit breaker thresholds & cooldown (N28).
+   */
+  breaker: vol(
+    z.object({
+      threshold: z.number().min(1).default(5),
+      cooldownMs: z.number().min(0).default(30_000),
+      sampleSize: z.number().min(1).default(6),
+      errorRatePct: z.number().min(0).max(100).default(50),
+    }).default({}),
+  ),
 })
 
 export {
+  DEFAULT_BREAKER_CONFIG,
   DEFAULT_POOL_ROUTING_POLICY,
   DEFAULT_TEST_URL,
   POOL_ROUTING_POLICIES,
+  normalizeBreakerConfig,
   normalizeHeartbeatConfig,
   normalizePoolRoutingPolicy,
+  type BreakerConfig,
   type DefaultProxyValue,
   type HeartbeatConfig,
   type PoolRoutingPolicy,
@@ -308,6 +324,7 @@ export interface ConfigShape {
   retryAttempts: number
   retryBackoffBaseMs: number
   poolRoutingPolicy: PoolRoutingPolicy
+  breaker: BreakerConfig
 }
 
 /** Read a schemastery-parsed object's plain value, whichever shape it takes. */
@@ -336,6 +353,7 @@ export function normalizeDefaultProxy(raw: Partial<DefaultProxyValue> | undefine
     proxyTlsRejectUnauthorized: value.proxyTlsRejectUnauthorized !== false,
     backupProfileIds,
     enableProxyFailover: value.enableProxyFailover === true,
+    ...(raw?.breaker !== undefined ? { breaker: normalizeBreakerConfig(raw.breaker) } : {}),
   }
 }
 

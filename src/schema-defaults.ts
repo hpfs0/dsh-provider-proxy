@@ -32,6 +32,50 @@ export interface ProviderProxyRouteValue {
   enableProxyFailover: boolean
 }
 
+export interface BreakerConfig {
+  threshold: number
+  cooldownMs: number
+  sampleSize: number
+  errorRatePct: number
+}
+
+export const DEFAULT_BREAKER_CONFIG: BreakerConfig = {
+  threshold: 5,
+  cooldownMs: 30_000,
+  sampleSize: 6,
+  errorRatePct: 50,
+}
+
+/** Normalize circuit breaker settings with safe bounds (N28). */
+export function normalizeBreakerConfig(raw?: Partial<BreakerConfig> | null): BreakerConfig {
+  const thresholdRaw = Number(raw?.threshold)
+  const threshold =
+    Number.isFinite(thresholdRaw) && thresholdRaw >= 1
+      ? Math.floor(thresholdRaw)
+      : DEFAULT_BREAKER_CONFIG.threshold
+  const cooldownRaw = Number(raw?.cooldownMs)
+  const cooldownMs =
+    Number.isFinite(cooldownRaw) && cooldownRaw >= 0
+      ? Math.floor(cooldownRaw)
+      : DEFAULT_BREAKER_CONFIG.cooldownMs
+  const sampleRaw = Number(raw?.sampleSize)
+  const sampleSize =
+    Number.isFinite(sampleRaw) && sampleRaw >= 1
+      ? Math.floor(sampleRaw)
+      : DEFAULT_BREAKER_CONFIG.sampleSize
+  const errorRateRaw = Number(raw?.errorRatePct)
+  const errorRatePct =
+    Number.isFinite(errorRateRaw) && errorRateRaw >= 0 && errorRateRaw <= 100
+      ? errorRateRaw
+      : DEFAULT_BREAKER_CONFIG.errorRatePct
+  return {
+    threshold,
+    cooldownMs,
+    sampleSize,
+    errorRatePct,
+  }
+}
+
 /** The normalized shared endpoint / named preset value. */
 export interface DefaultProxyValue {
   protocol: Protocol
@@ -43,6 +87,7 @@ export interface DefaultProxyValue {
   proxyTlsRejectUnauthorized: boolean
   backupProfileIds: string[]
   enableProxyFailover: boolean
+  breaker?: Partial<BreakerConfig>
 }
 
 export interface HeartbeatConfig {

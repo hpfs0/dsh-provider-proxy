@@ -36,8 +36,18 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Request as UndiciRequest, fetch as undiciFetch } from 'undici'
-import { normalizePoolRoutingPolicy, type PoolRoutingPolicy } from './schema-defaults.js'
+import {
+  normalizePoolRoutingPolicy,
+  type BreakerConfig,
+  type PoolRoutingPolicy,
+} from './schema-defaults.js'
 import { createLatencyTracker, type LatencyTracker } from './latency-routing.js'
+import {
+  CircuitBreakerOpenError,
+  createCircuitBreakerRegistry,
+  isCircuitBreakerOpenError,
+  type CircuitBreakerRegistry,
+} from './circuit-breaker.js'
 
 /** Undici dispatcher, kept structurally typed so this file needs no undici types. */
 export interface DispatcherLike {
@@ -250,6 +260,7 @@ export interface StandbyDispatcher {
   dispatcher: DispatcherLike
   proxyOrigin?: string
   nodeKey?: string
+  breakerConfig?: Partial<BreakerConfig>
 }
 
 export interface RouterStore {
@@ -259,6 +270,9 @@ export interface RouterStore {
   poolRoutingPolicy?: PoolRoutingPolicy
   primaryNodeKey?: string
   latencyTracker?: LatencyTracker
+  breakerConfig?: Partial<BreakerConfig>
+  circuitBreaker?: CircuitBreakerRegistry
+  onCircuitOpen?: (nodeKey: string, error: CircuitBreakerOpenError) => void
   failbackCooldownMs?: number
   isPrimaryFailed?: () => boolean
   markPrimaryFailed?: () => void
@@ -337,6 +351,7 @@ interface RouterState {
   routedFetch: typeof globalThis.fetch
   descriptor?: PropertyDescriptor
   latencyTracker: LatencyTracker
+  circuitBreaker: CircuitBreakerRegistry
   dispatcherKeys: WeakMap<DispatcherLike, string>
   nextDispatcherId: number
 }
@@ -429,6 +444,7 @@ function installSharedRouter(): RouterState {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'fetch')
 
   const defaultLatencyTracker = createLatencyTracker()
+  const defaultCircuitBreaker = createCircuitBreakerRegistry()
   const dispatcherKeys = new WeakMap<DispatcherLike, string>()
   let nextDispatcherId = 1
   const nodeKeyFor = (dispatcher: DispatcherLike, explicit?: string): string => {
@@ -497,11 +513,25 @@ function installSharedRouter(): RouterState {
     }
 
     type Candidate =
-      | { kind: 'primary'; dispatcher: DispatcherLike; nodeKey: string; isHealthy: boolean }
-      | { kind: 'standby'; profileId: string; dispatcher: DispatcherLike; nodeKey: string; isHealthy: boolean }
+      | {
+          kind: 'primary'
+          dispatcher: DispatcherLike
+          nodeKey: string
+          isHealthy: boolean
+          breakerConfig?: Partial<BreakerConfig>
+        }
+      | {
+          kind: 'standby'
+          profileId: string
+          dispatcher: DispatcherLike
+          nodeKey: string
+          isHealthy: boolean
+          breakerConfig?: Partial<BreakerConfig>
+        }
 
     const policy = normalizePoolRoutingPolicy(active.poolRoutingPolicy)
     const tracker = active.latencyTracker ?? defaultLatencyTracker
+    const breaker = active.circuitBreaker ?? state.circuitBreaker
     const isPrimaryDown = checkPrimaryFailed()
     const rawCandidates: Candidate[] = []
     const hasStandbys =
@@ -514,16 +544,21 @@ function installSharedRouter(): RouterState {
       kind: 'primary',
       dispatcher: active.dispatcher,
       nodeKey: primaryNodeKey,
-      isHealthy: !isPrimaryDown,
+      isHealthy:
+        !isPrimaryDown && breaker.peekState(primaryNodeKey, active.breakerConfig) !== 'open',
+      breakerConfig: active.breakerConfig,
     })
     if (hasStandbys) {
       for (const s of active.standbyDispatchers!) {
+        const sNodeKey = nodeKeyFor(s.dispatcher, s.nodeKey ?? s.proxyOrigin ?? s.profileId)
+        const sBreakerCfg = s.breakerConfig ?? active.breakerConfig
         rawCandidates.push({
           kind: 'standby',
           profileId: s.profileId,
           dispatcher: s.dispatcher,
-          nodeKey: nodeKeyFor(s.dispatcher, s.nodeKey ?? s.proxyOrigin ?? s.profileId),
-          isHealthy: true,
+          nodeKey: sNodeKey,
+          isHealthy: breaker.peekState(sNodeKey, sBreakerCfg) !== 'open',
+          breakerConfig: sBreakerCfg,
         })
       }
     }
@@ -545,6 +580,15 @@ function installSharedRouter(): RouterState {
       let lastError: unknown
       for (let i = 0; i < candidates.length; i++) {
         const candidate = candidates[i]
+        const permit = breaker.allowRequest(candidate.nodeKey, candidate.breakerConfig)
+        if (!permit.allowed) {
+          const openError = new CircuitBreakerOpenError(candidate.nodeKey, permit.cooldownRemainingMs)
+          if (lastError === undefined) lastError = openError
+          if (candidate.kind === 'primary') primaryFailedThisCall = true
+          active.onCircuitOpen?.(candidate.nodeKey, openError)
+          continue
+        }
+
         while (true) {
           let retry5xxDelay: number | undefined
           const attemptStarted = performance.now()
@@ -556,7 +600,9 @@ function installSharedRouter(): RouterState {
             const elapsedMs = Math.max(0, performance.now() - attemptStarted)
 
             // N29: HTTP 502/503/504 retryable if body is replayable and retries remain
+            // (Half-Open permits strictly 1 single trial attempt without N29 amplification)
             if (
+              !permit.isProbe &&
               typeof response?.status === 'number' &&
               (response.status === 502 || response.status === 503 || response.status === 504) &&
               totalRetries < maxRetries &&
@@ -564,12 +610,25 @@ function installSharedRouter(): RouterState {
               canReplayRequest(input, init)
             ) {
               tracker.recordFailure(candidate.nodeKey, Date.now(), true)
+              const snap = breaker.recordFailure(
+                candidate.nodeKey,
+                candidate.breakerConfig,
+                `HTTP_${response.status}`,
+              )
               if (signal?.aborted) throw abortError(signal)
-              totalRetries += 1
-              active.onRetry?.(totalRetries, response)
               try {
                 await response.body?.cancel?.()
               } catch {}
+              if (snap.state === 'open') {
+                lastError = new CircuitBreakerOpenError(candidate.nodeKey, snap.cooldownRemainingMs)
+                if (candidate.kind === 'primary') {
+                  setPrimaryFailed()
+                  primaryFailedThisCall = true
+                }
+                break
+              }
+              totalRetries += 1
+              active.onRetry?.(totalRetries, response)
               retry5xxDelay = fullJitterBackoff(totalRetries - 1, baseBackoffMs)
             } else {
               const responseOk =
@@ -578,8 +637,14 @@ function installSharedRouter(): RouterState {
                   : true
               if (responseOk) {
                 tracker.recordSuccess(candidate.nodeKey, elapsedMs, Date.now(), true)
+                breaker.recordSuccess(candidate.nodeKey, candidate.breakerConfig)
               } else {
                 tracker.recordFailure(candidate.nodeKey, Date.now(), true)
+                breaker.recordFailure(
+                  candidate.nodeKey,
+                  candidate.breakerConfig,
+                  `HTTP_${response.status}`,
+                )
               }
               if (candidate.kind === 'primary') {
                 setPrimaryRecovered()
@@ -594,9 +659,19 @@ function installSharedRouter(): RouterState {
             }
           } catch (error: unknown) {
             lastError = error
-            if (!signal?.aborted) {
-              tracker.recordFailure(candidate.nodeKey, Date.now(), true)
+            if (signal?.aborted) {
+              if (permit.isProbe) breaker.releaseProbe(candidate.nodeKey)
+              throw error
             }
+            tracker.recordFailure(candidate.nodeKey, Date.now(), true)
+            const errCode =
+              (error as { code?: unknown } | null | undefined)?.code ??
+              (error as { name?: unknown } | null | undefined)?.name
+            const snap = breaker.recordFailure(
+              candidate.nodeKey,
+              candidate.breakerConfig,
+              typeof errCode === 'string' ? errCode : undefined,
+            )
             if (!isNetworkFailoverError(error)) throw error
             if (!canReplayRequest(input, init)) {
               // The request body cannot be sent twice, so this request cannot
@@ -611,7 +686,8 @@ function installSharedRouter(): RouterState {
             }
 
             // N29: retry connection errors on current candidate before failing over
-            if (totalRetries < maxRetries) {
+            // (only while breaker stays closed and not in a single-probe Half-Open trial)
+            if (!permit.isProbe && snap.state !== 'open' && totalRetries < maxRetries) {
               if (signal?.aborted) throw abortError(signal)
               totalRetries += 1
               active.onRetry?.(totalRetries, error)
@@ -635,7 +711,7 @@ function installSharedRouter(): RouterState {
 
       if (
         active.enableFallbackDirect &&
-        isNetworkFailoverError(lastError) &&
+        (isNetworkFailoverError(lastError) || isCircuitBreakerOpenError(lastError)) &&
         canReplayRequest(input, init)
       ) {
         isFallback = true
@@ -695,6 +771,7 @@ function installSharedRouter(): RouterState {
     routedFetch,
     descriptor,
     latencyTracker: defaultLatencyTracker,
+    circuitBreaker: defaultCircuitBreaker,
     dispatcherKeys,
     nextDispatcherId,
   }

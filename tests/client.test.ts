@@ -9244,3 +9244,75 @@ test('N27: dashboard renders node leaderboard and card one-click policy switcher
     restore()
   }
 })
+
+test('N28: UI renders circuit breaker open alert and card badge without conflating heartbeat unreachable terms', async () => {
+  const { mod, restore } = loadBundle(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      providers: [{ id: 'openai', name: 'OpenAI', live: true }],
+      circuitBreakers: {
+        openai: {
+          nodeKey: 'http://127.0.0.1:7890',
+          state: 'open',
+          consecutiveFailures: 5,
+          windowTotal: 5,
+          windowFailures: 5,
+          errorRatePct: 100,
+          cooldownMs: 30_000,
+          cooldownRemainingMs: 18_200,
+          lastError: 'ECONNREFUSED',
+        },
+      },
+    }),
+  }))
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        heartbeatEnabled: false,
+        providers: {
+          openai: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7890 },
+        },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    const tree = render()
+    const allText = textsOf(tree).join(' ')
+    assert.ok(allText.includes('熔断保护触发'), 'dashboard renders circuit breaker alert banner')
+    assert.ok(allText.includes('[已熔断（冷却中 19s）]'), 'card renders circuit breaker cooldown badge')
+    assert.ok(!allText.includes('心跳失联'), 'circuit breaker must never reuse heartbeat unreachable terminology')
+
+    // Pulse dot turns to error class when breaker is open
+    const findPulseDot = (node: any): string | undefined => {
+      if (node === null || node === undefined || typeof node !== 'object') return undefined
+      if (Array.isArray(node)) {
+        for (const c of node) {
+          const r = findPulseDot(c)
+          if (r) return r
+        }
+        return undefined
+      }
+      if (node.type === 'svg' && typeof node.props?.className === 'string' && node.props.className.includes('dashboardPulseDot')) {
+        return node.props.className
+      }
+      return findPulseDot(node.children)
+    }
+    const pulseClass = findPulseDot(tree)
+    assert.ok(pulseClass?.includes('dashboardPulseDotError'), 'pulse dot switches to error state on open breaker')
+
+    // Editing circuit breaker threshold in global tab writes `breaker`
+    const thresholdInput = findInputsUnderLabel(globalBlockOf(tree), '连续失败阈值')[0]
+    assert.ok(thresholdInput, 'global settings renders circuit breaker threshold input')
+    thresholdInput.props.onChange({ target: { value: '8' } })
+    await writeSettle()
+
+    const breakerWrite = harness.writes.find(w =>
+      w.ops.some(op => op.path[0] === 'breaker' && op.value?.threshold === 8),
+    )
+    assert.ok(breakerWrite, 'changing breaker threshold persists breaker config')
+  } finally {
+    restore()
+  }
+})

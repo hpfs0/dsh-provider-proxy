@@ -64,6 +64,7 @@ import {
   DEFAULT_TEST_URL,
   POOL_ROUTING_POLICIES,
   PROTOCOLS,
+  normalizeBreakerConfig,
   normalizePoolRoutingPolicy,
 } from './schema-defaults.js'
 import {
@@ -86,7 +87,9 @@ import {
   testUrlHint,
   view,
   writeViewPrefs,
+  type BreakerConfig,
   type Catalog,
+  type CircuitBreakerInfo,
   type DetectedProxy,
   type HeartbeatState,
   type LastUse,
@@ -451,7 +454,7 @@ const HEARTBEAT_GLOBAL_FIELDS = new Set(['heartbeatEnabled', 'heartbeatInterval'
  */
 const SEARCH_GLOBAL_FIELDS = new Set(['searchProxyStrategy', 'searchProxyProfileId'])
 const RETRY_GLOBAL_FIELDS = new Set(['retryAttempts', 'retryBackoffBaseMs'])
-const HA_GLOBAL_FIELDS = new Set(['poolRoutingPolicy'])
+const HA_GLOBAL_FIELDS = new Set(['poolRoutingPolicy', 'breaker'])
 
 /** Global fields whose edit must NOT invalidate cached self-check answers. */
 const TEST_NEUTRAL_GLOBAL_FIELDS = new Set([
@@ -1312,6 +1315,7 @@ function renderPage(ctx: any): unknown {
       problems: {} as Record<string, string>,
       lastUse: {} as Record<string, LastUse>,
       heartbeat: {} as Record<string, HeartbeatState>,
+      circuitBreakers: {} as Record<string, CircuitBreakerInfo>,
       search: undefined as SearchTraffic | undefined,
       environmentProxy: null as DetectedProxy | null,
       bypassAll: false as boolean,
@@ -1340,6 +1344,7 @@ function renderPage(ctx: any): unknown {
       problems: catalog.problems,
       lastUse: catalog.lastUse,
       heartbeat: catalog.heartbeat ?? {},
+      circuitBreakers: catalog.circuitBreakers ?? {},
       search: catalog.search,
       environmentProxy: catalog.environmentProxy ?? null,
       bypassAll: catalog.bypassAll === true,
@@ -1358,6 +1363,7 @@ function renderPage(ctx: any): unknown {
   const hits = state.hits ?? {}
   const lastUse = state.lastUse ?? {}
   const heartbeat = state.heartbeat ?? {}
+  const circuitBreakers = state.circuitBreakers ?? {}
   const nodeLeaderboard = (state.nodes ?? []) as NodeLeaderboardEntry[]
   const searchTraffic = (state.search ?? {}) as SearchTraffic
 
@@ -1447,6 +1453,43 @@ function renderPage(ctx: any): unknown {
         style: { ...S.hits, color: 'var(--dsw-alias-state-warning-primary, #d29922)' },
       },
       `${t.heartbeatProbeFailing}${entry.error ? ` (${entry.error})` : ''} ${fails}/${globalHeartbeatConsecutiveFails}`,
+    )
+  }
+  /**
+   * Circuit breaker status badge (N28).
+   * Strictly uses circuit-breaker vocabulary (`熔断` / `半开探测中`) and never reuses `失联`.
+   */
+  const circuitBreakerBadge = (rowId: string, enabled: boolean) => {
+    if (!enabled || globalBypassAll) return null
+    const cb = circuitBreakers[rowId]
+    if (cb === undefined || cb.state === 'closed') return null
+    if (cb.state === 'open') {
+      const secs = Math.max(1, Math.ceil((cb.cooldownRemainingMs || cb.cooldownMs || 30_000) / 1000))
+      return h(
+        'span',
+        {
+          key: `${rowId}:breaker-open`,
+          className: styles.heartbeatWarningBadge,
+          style: {
+            ...S.heartbeatWarningBadge,
+            color: 'var(--dsw-alias-state-error-primary, #f85149)',
+            borderColor: 'var(--dsw-alias-state-error-border, rgba(248, 81, 73, 0.4))',
+            background: 'var(--dsw-alias-state-error-subtle, rgba(248, 81, 73, 0.12))',
+          },
+        },
+        typeof t.breakerOpenTag === 'function'
+          ? t.breakerOpenTag(secs)
+          : `[已熔断（冷却中 ${secs}s）]`,
+      )
+    }
+    return h(
+      'span',
+      {
+        key: `${rowId}:breaker-half-open`,
+        className: styles.heartbeatWarningBadge,
+        style: S.heartbeatWarningBadge,
+      },
+      t.breakerHalfOpenTag,
     )
   }
   // Rendered straight from state rather than through `note()`: `diagnostics` is
@@ -1910,7 +1953,7 @@ function renderPage(ctx: any): unknown {
   }
 
   /** One advanced global control: draft, persist, and invalidate cached checks only when the routing verdict can change. */
-  const bindGlobal = (field: 'testUrl' | 'localDirect' | 'enableFallbackDirect' | 'bypassAll' | 'heartbeatEnabled' | 'heartbeatInterval' | 'heartbeatConsecutiveFails' | 'searchProxyStrategy' | 'searchProxyProfileId' | 'retryAttempts' | 'retryBackoffBaseMs' | 'poolRoutingPolicy') => (value: unknown) => {
+  const bindGlobal = (field: 'testUrl' | 'localDirect' | 'enableFallbackDirect' | 'bypassAll' | 'heartbeatEnabled' | 'heartbeatInterval' | 'heartbeatConsecutiveFails' | 'searchProxyStrategy' | 'searchProxyProfileId' | 'retryAttempts' | 'retryBackoffBaseMs' | 'poolRoutingPolicy' | 'breaker') => (value: unknown) => {
     editGlobal(field, value)
     if (!TEST_NEUTRAL_GLOBAL_FIELDS.has(field)) invalidateTests(rows.map(row => row.id))
     save(`\u0000global\u0000${field}`, [field], field, value, () => {
@@ -3690,6 +3733,7 @@ function renderPage(ctx: any): unknown {
   const storedPoolRoutingPolicy = normalizePoolRoutingPolicy(
     snapshot.value?.poolRoutingPolicy ?? state.poolRoutingPolicy,
   )
+  const storedBreaker = normalizeBreakerConfig(snapshot.value?.breaker as Partial<BreakerConfig> | undefined)
   const storedBypassAll =
     typeof snapshot.value?.bypassAll === 'boolean'
       ? snapshot.value.bypassAll
@@ -3738,6 +3782,9 @@ function renderPage(ctx: any): unknown {
       : storedRetryBackoffBaseMs
   const globalPoolRoutingPolicy = normalizePoolRoutingPolicy(
     globalDraft.poolRoutingPolicy ?? storedPoolRoutingPolicy,
+  )
+  const globalBreaker = normalizeBreakerConfig(
+    (globalDraft.breaker as Partial<BreakerConfig> | undefined) ?? storedBreaker,
   )
   const globalTestUrlHint = testUrlHint(globalTestUrl, t)
 
@@ -4312,6 +4359,103 @@ function renderPage(ctx: any): unknown {
         t.routingPolicyHint,
       ),
     ),
+    h(
+      'div',
+      { className: styles.searchSplitBox, style: S.searchSplitBox, key: 'circuit-breaker-settings' },
+      h('span', { style: S.searchSplitTitle }, t.breakerTitle),
+      h(
+        'div',
+        { style: { display: 'flex', gap: '16px', marginTop: '8px', flexWrap: 'wrap' } },
+        h(
+          'label',
+          { className: styles.field, style: { ...S.field, flex: '1 1 200px' } },
+          h('span', { className: styles.label, style: S.label }, t.breakerThreshold),
+          h('input', {
+            className: styles.input,
+            style: S.input,
+            type: 'number',
+            min: 1,
+            max: 50,
+            value: globalBreaker.threshold,
+            'aria-label': t.breakerThreshold,
+            onChange: (event: any) => {
+              const parsed = Number.parseInt(event.target.value, 10)
+              bindGlobal('breaker')({
+                ...globalBreaker,
+                threshold: Number.isNaN(parsed) ? 5 : Math.max(1, parsed),
+              })
+            },
+          }),
+          h('span', { className: styles.hint, style: S.hint }, t.breakerThresholdHint),
+        ),
+        h(
+          'label',
+          { className: styles.field, style: { ...S.field, flex: '1 1 200px' } },
+          h('span', { className: styles.label, style: S.label }, t.breakerCooldownSec),
+          h('input', {
+            className: styles.input,
+            style: S.input,
+            type: 'number',
+            min: 1,
+            max: 600,
+            value: Math.round(globalBreaker.cooldownMs / 1000),
+            'aria-label': t.breakerCooldownSec,
+            onChange: (event: any) => {
+              const parsed = Number.parseInt(event.target.value, 10)
+              bindGlobal('breaker')({
+                ...globalBreaker,
+                cooldownMs: Number.isNaN(parsed) ? 30_000 : Math.max(1, parsed) * 1000,
+              })
+            },
+          }),
+          h('span', { className: styles.hint, style: S.hint }, t.breakerCooldownSecHint),
+        ),
+        h(
+          'label',
+          { className: styles.field, style: { ...S.field, flex: '1 1 200px' } },
+          h('span', { className: styles.label, style: S.label }, t.breakerSampleSize),
+          h('input', {
+            className: styles.input,
+            style: S.input,
+            type: 'number',
+            min: 1,
+            max: 100,
+            value: globalBreaker.sampleSize,
+            'aria-label': t.breakerSampleSize,
+            onChange: (event: any) => {
+              const parsed = Number.parseInt(event.target.value, 10)
+              bindGlobal('breaker')({
+                ...globalBreaker,
+                sampleSize: Number.isNaN(parsed) ? 6 : Math.max(1, parsed),
+              })
+            },
+          }),
+          h('span', { className: styles.hint, style: S.hint }, t.breakerSampleSizeHint),
+        ),
+        h(
+          'label',
+          { className: styles.field, style: { ...S.field, flex: '1 1 200px' } },
+          h('span', { className: styles.label, style: S.label }, t.breakerErrorRatePct),
+          h('input', {
+            className: styles.input,
+            style: S.input,
+            type: 'number',
+            min: 1,
+            max: 100,
+            value: globalBreaker.errorRatePct,
+            'aria-label': t.breakerErrorRatePct,
+            onChange: (event: any) => {
+              const parsed = Number.parseInt(event.target.value, 10)
+              bindGlobal('breaker')({
+                ...globalBreaker,
+                errorRatePct: Number.isNaN(parsed) ? 50 : Math.max(1, Math.min(100, parsed)),
+              })
+            },
+          }),
+          h('span', { className: styles.hint, style: S.hint }, t.breakerErrorRatePctHint),
+        ),
+      ),
+    ),
   ],
   })
 
@@ -4687,6 +4831,7 @@ function renderPage(ctx: any): unknown {
                   )
                 : null,
               heartbeatBadge(row.id, route.enabled),
+              circuitBreakerBadge(row.id, route.enabled),
               globalHeartbeatEnabled && route.enabled && heartbeat[row.id]?.status === 'unreachable'
                 ? h(
                     'span',
@@ -5078,6 +5223,7 @@ function renderPage(ctx: any): unknown {
                 )
               : null,
             heartbeatBadge(row.id, route.enabled),
+            circuitBreakerBadge(row.id, route.enabled),
             heartbeatProbeHint(row.id, route.enabled),
             lastText === undefined
               ? null
@@ -5199,6 +5345,15 @@ function renderPage(ctx: any): unknown {
     ? countUnreachableProviders(rows, effectiveConfigured, heartbeat)
     : { count: 0, unreachableIds: [] as string[] }
   const hasUnreachable = unreachable.count > 0
+  const openBreakerRows = globalBypassAll
+    ? []
+    : rows.filter(
+        row =>
+          effectiveConfigured[row.id]?.enabled === true &&
+          effectiveProblems[row.id] === undefined &&
+          circuitBreakers[row.id]?.state === 'open',
+      )
+  const hasOpenBreaker = openBreakerRows.length > 0
   const failoverRows = globalBypassAll
     ? []
     : rows.filter(
@@ -5267,20 +5422,20 @@ function renderPage(ctx: any): unknown {
             height: 10,
             viewBox: '0 0 10 10',
             style: { flexShrink: 0, display: 'inline-block', verticalAlign: 'middle', marginRight: '2px' },
-            className: globalBypassAll ? styles.dashboardPulseDotWarning : (hasUnreachable ? styles.dashboardPulseDotError : styles.dashboardPulseDot),
+            className: globalBypassAll ? styles.dashboardPulseDotWarning : (hasUnreachable || hasOpenBreaker ? styles.dashboardPulseDotError : styles.dashboardPulseDot),
             'aria-hidden': 'true',
           },
           h('circle', {
             cx: 5,
             cy: 5,
             r: 4.5,
-            fill: globalBypassAll ? 'rgba(210, 153, 34, 0.25)' : (hasUnreachable ? 'rgba(248, 81, 73, 0.25)' : 'rgba(35, 134, 54, 0.25)'),
+            fill: globalBypassAll ? 'rgba(210, 153, 34, 0.25)' : (hasUnreachable || hasOpenBreaker ? 'rgba(248, 81, 73, 0.25)' : 'rgba(35, 134, 54, 0.25)'),
           }),
           h('circle', {
             cx: 5,
             cy: 5,
             r: 3,
-            fill: globalBypassAll ? 'var(--dsw-alias-state-warning-primary, #d29922)' : (hasUnreachable ? 'var(--dsw-alias-state-error-primary, #f85149)' : 'var(--dsw-alias-state-success-primary, #238636)'),
+            fill: globalBypassAll ? 'var(--dsw-alias-state-warning-primary, #d29922)' : (hasUnreachable || hasOpenBreaker ? 'var(--dsw-alias-state-error-primary, #f85149)' : 'var(--dsw-alias-state-success-primary, #238636)'),
           }),
         ),
         h('span', { className: styles.dashboardTitle, style: S.dashboardTitle }, t.dashboardTitle),
@@ -5321,6 +5476,25 @@ function renderPage(ctx: any): unknown {
             h('strong', null, `${t.heartbeatAlertPrefix}：${unreachable.count} ${t.heartbeatAlertCountUnit}`),
             ' ',
             `(${unreachable.unreachableIds.map(id => rows.find(r => r.id === id)?.name || id).join(', ')})`,
+          ),
+        )
+      : null,
+    hasOpenBreaker
+      ? h(
+          'div',
+          {
+            className: styles.heartbeatAlertBanner,
+            role: 'alert',
+            style: S.heartbeatAlertBanner,
+            key: 'circuit-breaker-alert',
+          },
+          alertTriangleIcon(),
+          h(
+            'div',
+            null,
+            h('strong', null, `${t.breakerAlertPrefix}：${openBreakerRows.length} ${t.breakerAlertCountUnit}`),
+            ' ',
+            `(${openBreakerRows.map(row => row.name || row.id).join(', ')})`,
           ),
         )
       : null,
@@ -6001,6 +6175,19 @@ const EN = {
   nodeRecFair: 'Fair',
   nodeRecPoor: 'Poor',
   nodeRecIdle: 'Unmeasured',
+  breakerTitle: 'Circuit Breaker (N28)',
+  breakerThreshold: 'Consecutive fail threshold',
+  breakerThresholdHint: 'Open the circuit after this many consecutive failures (default 5).',
+  breakerCooldownSec: 'Cooldown (seconds)',
+  breakerCooldownSecHint: 'Duration to fast-fail before allowing a single Half-Open probe (default 30s).',
+  breakerSampleSize: 'Sliding window samples',
+  breakerSampleSizeHint: 'Minimum samples in sliding window before error rate triggers breaker (default 6).',
+  breakerErrorRatePct: 'Error rate threshold (%)',
+  breakerErrorRatePctHint: 'Trip breaker when sliding window error rate exceeds this percentage (default 50%).',
+  breakerOpenTag: (sec: number) => `[Circuit Open (cooldown ${sec}s)]`,
+  breakerHalfOpenTag: '[Half-Open (Probing)]',
+  breakerAlertPrefix: 'Circuit Breaker Tripped',
+  breakerAlertCountUnit: 'route(s) in open-circuit fast-fail cooldown',
   searchSplitTitle: 'Search traffic split',
   searchStrategy: 'Search routing strategy',
   searchStrategyInherit: 'Inherit: follow the Web Search card',
@@ -6293,6 +6480,19 @@ const ZH = {
   nodeRecFair: '一般',
   nodeRecPoor: '较差',
   nodeRecIdle: '待测',
+  breakerTitle: '网络熔断器与雪崩防护 (N28)',
+  breakerThreshold: '连续失败阈值',
+  breakerThresholdHint: '连续失败达到该次数后触发熔断（默认 5 次）。',
+  breakerCooldownSec: '冷却时间 (秒)',
+  breakerCooldownSecHint: '熔断开启后快速失败的冷却秒数，到期后进入半开探测（默认 30 秒）。',
+  breakerSampleSize: '滑动窗口样本数',
+  breakerSampleSizeHint: '按错误率判定熔断所需的最少滑动窗口样本数（默认 6 次）。',
+  breakerErrorRatePct: '错误率熔断阈值 (%)',
+  breakerErrorRatePctHint: '样本达标且错误率超过该百分比时触发熔断（默认 50%）。',
+  breakerOpenTag: (sec: number) => `[已熔断（冷却中 ${sec}s）]`,
+  breakerHalfOpenTag: '[半开探测中]',
+  breakerAlertPrefix: '熔断保护触发',
+  breakerAlertCountUnit: '个路由已熔断，冷却期内将快速失败',
   searchSplitTitle: '搜索流量分流',
   searchStrategy: '搜索分流策略',
   searchStrategyInherit: '继承：沿用 Web 搜索卡片',

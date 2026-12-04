@@ -28,10 +28,13 @@ import { uniqueBackupProfileIds } from './backup-profile-ids.js'
 import { resolveEndpoint, withEndpoint, type ProfileMap } from './presets.js'
 import type { DispatcherLike } from './fetch-router.js'
 
+import type { BreakerConfig } from './schema-defaults.js'
+
 export interface StandbyRouteEntry {
   profileId: string
   proxyOrigin: string
   dispatcher: DispatcherLike
+  breaker?: Partial<BreakerConfig>
 }
 
 export interface RouteEntry {
@@ -54,6 +57,8 @@ export interface RouteEntry {
   standbyDispatchers: StandbyRouteEntry[]
   /** Resolved primary preset ID (`__default__` for shared default, undefined for own) (N27). */
   primaryProfileId?: string
+  /** Optional per-endpoint circuit breaker override (N28). */
+  breaker?: Partial<BreakerConfig>
 }
 
 export {
@@ -63,6 +68,15 @@ export {
   type LatencyTracker,
   type NodeLatencyStats,
 } from './latency-routing.js'
+export {
+  CircuitBreakerOpenError,
+  createCircuitBreakerRegistry,
+  isCircuitBreakerOpenError,
+  type CircuitBreakerEvent,
+  type CircuitBreakerRegistry,
+  type CircuitBreakerSnapshot,
+  type CircuitBreakerState,
+} from './circuit-breaker.js'
 
 /** The routing inputs that make one route's `lastUse` meaningful. */
 export interface RouteFingerprintInput {
@@ -477,6 +491,7 @@ export function buildRouteEntry(
           profileId,
           proxyOrigin: displayOrigin(standbyRoute, standbyUrl),
           dispatcher: standbyDispatcher,
+          ...(normalizedPreset.breaker !== undefined ? { breaker: normalizedPreset.breaker } : {}),
         })
       } catch {
         // Skip unusable standby dispatcher
@@ -491,6 +506,13 @@ export function buildRouteEntry(
         ? '__default__'
         : undefined
 
+  const primaryBreaker =
+    resolved.binding.kind === 'profile'
+      ? normalizeDefaultProxy(resolved.endpoint).breaker
+      : resolved.binding.kind === 'default'
+        ? options.defaultProxy.breaker
+        : undefined
+
   return {
     ok: true,
     entry: {
@@ -503,6 +525,7 @@ export function buildRouteEntry(
       enableProxyFailover: route.enableProxyFailover,
       standbyDispatchers,
       ...(primaryProfileId !== undefined ? { primaryProfileId } : {}),
+      ...(primaryBreaker !== undefined ? { breaker: primaryBreaker } : {}),
     },
   }
 }

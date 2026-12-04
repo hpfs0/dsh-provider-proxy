@@ -20,21 +20,25 @@ import { acquireFetchRouter, causesOf, type DispatcherLike } from './fetch-route
 import {
   buildRouteEntry,
   closeTable,
+  createCircuitBreakerRegistry,
   createLatencyTracker,
   createProxyTable,
   endpointDisplayOrigin,
   routeCheckIdentity,
   routeFingerprint,
   routeStateDecision,
+  type CircuitBreakerSnapshot,
   type RouteEntry,
   type RouteState,
 } from './proxy-table.js'
 import {
   DEFAULT_TEST_URL,
+  normalizeBreakerConfig,
   normalizeHeartbeatConfig,
   normalizePoolRoutingPolicy,
   normalizeRetryAttempts,
   normalizeRetryBackoffBaseMs,
+  type BreakerConfig,
   type DefaultProxyValue,
   type PoolRoutingPolicy,
   type ProviderProxyRouteValue,
@@ -140,6 +144,8 @@ interface ProxyConfig {
   readonly retryBackoffBaseMs?: unknown
   /** Multi-node routing policy (`priority` | `lowest-latency` | `round-robin`) (N27). */
   readonly poolRoutingPolicy?: unknown
+  /** Per-endpoint circuit breaker settings (N28). */
+  readonly breaker?: unknown
 }
 
 /** Unwrap a schemastery `.volatile()` fiber field: `.get()` when present, else the raw value. */
@@ -220,6 +226,10 @@ function plainRetryBackoffBaseMs(config: ProxyConfig | undefined): number {
 
 function plainPoolRoutingPolicy(config: ProxyConfig | undefined): PoolRoutingPolicy {
   return normalizePoolRoutingPolicy(fiberValue(config?.poolRoutingPolicy))
+}
+
+function plainBreakerConfig(config: ProxyConfig | undefined): BreakerConfig {
+  return normalizeBreakerConfig(fiberValue(config?.breaker) as Partial<BreakerConfig> | undefined)
 }
 
 /**
@@ -344,6 +354,23 @@ export function apply(ctx: any, config?: ProxyConfig): void {
   const primaryFailures = new Map<string, number>()
   /** Shared EWMA latency and smooth round-robin tracker (N27). */
   const latencyTracker = createLatencyTracker()
+  /** Shared per-endpoint circuit breaker registry (N28). */
+  const circuitBreaker = createCircuitBreakerRegistry({
+    onStateChange: event => {
+      try {
+        if (event.state === 'open') {
+          ctx.logger?.warn?.(
+            'dsh-provider-proxy circuit breaker opened for %s (cooldown %dms)',
+            event.nodeKey,
+            event.cooldownMs,
+          )
+        }
+      } catch {}
+      try {
+        ctx.emit?.('dsh-provider-proxy/circuit-breaker', event)
+      } catch {}
+    },
+  })
   /** Whether a `web` service exists, i.e. whether the reserved route has anything to carry. */
   let webAvailable = false
 
@@ -473,32 +500,38 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     }
   }
 
-  /** Shared RouterStore wiring for failover cooldown, latency routing, and global retry/bypass flags. */
-  const buildRouterStoreBase = (failoverKey: string, route: RouteEntry, release: () => void) => ({
-    dispatcher: route.dispatcher,
-    standbyDispatchers: route.standbyDispatchers.map(s => ({
-      profileId: s.profileId,
-      dispatcher: s.dispatcher,
-      proxyOrigin: s.proxyOrigin,
-      nodeKey: s.proxyOrigin,
-    })),
-    enableProxyFailover: route.enableProxyFailover,
-    poolRoutingPolicy: plainPoolRoutingPolicy(config),
-    primaryNodeKey: route.proxyOrigin,
-    latencyTracker,
-    failbackCooldownMs: 10_000,
-    isPrimaryFailed: () => {
-      const failedAt = primaryFailures.get(failoverKey)
-      return failedAt !== undefined && Date.now() - failedAt < 10_000
-    },
-    markPrimaryFailed: () => primaryFailures.set(failoverKey, Date.now()),
-    markPrimaryRecovered: () => primaryFailures.delete(failoverKey),
-    enableFallbackDirect: plainEnableFallbackDirect(config),
-    bypassAll: plainBypassAll(config),
-    retryAttempts: plainRetryAttempts(config),
-    retryBackoffBaseMs: plainRetryBackoffBaseMs(config),
-    onLeaseRelease: release,
-  })
+  /** Shared RouterStore wiring for failover cooldown, latency routing, circuit breaker, and global retry/bypass flags. */
+  const buildRouterStoreBase = (failoverKey: string, route: RouteEntry, release: () => void) => {
+    const globalBreaker = plainBreakerConfig(config)
+    return {
+      dispatcher: route.dispatcher,
+      standbyDispatchers: route.standbyDispatchers.map(s => ({
+        profileId: s.profileId,
+        dispatcher: s.dispatcher,
+        proxyOrigin: s.proxyOrigin,
+        nodeKey: s.proxyOrigin,
+        breakerConfig: s.breaker ?? globalBreaker,
+      })),
+      enableProxyFailover: route.enableProxyFailover,
+      poolRoutingPolicy: plainPoolRoutingPolicy(config),
+      primaryNodeKey: route.proxyOrigin,
+      latencyTracker,
+      breakerConfig: route.breaker ?? globalBreaker,
+      circuitBreaker,
+      failbackCooldownMs: 10_000,
+      isPrimaryFailed: () => {
+        const failedAt = primaryFailures.get(failoverKey)
+        return failedAt !== undefined && Date.now() - failedAt < 10_000
+      },
+      markPrimaryFailed: () => primaryFailures.set(failoverKey, Date.now()),
+      markPrimaryRecovered: () => primaryFailures.delete(failoverKey),
+      enableFallbackDirect: plainEnableFallbackDirect(config),
+      bypassAll: plainBypassAll(config),
+      retryAttempts: plainRetryAttempts(config),
+      retryBackoffBaseMs: plainRetryBackoffBaseMs(config),
+      onLeaseRelease: release,
+    }
+  }
 
   /**
    * Resolve the chain the next `web_search` call takes, and the payload the
@@ -1159,6 +1192,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
             if (typeof outcome.ms === 'number') {
               latencyTracker.recordSuccess(route.proxyOrigin, outcome.ms, Date.now(), false)
             }
+            circuitBreaker.recordSuccess(route.proxyOrigin, route.breaker ?? plainBreakerConfig(config))
             heartbeatStates.set(provider, {
               status: 'healthy',
               lastCheckAt: Date.now(),
@@ -1448,6 +1482,8 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         lastUse.delete(provider)
         primaryFailures.delete(provider)
         heartbeatStates.delete(provider)
+        const prevEntry = previous.get(provider)
+        if (prevEntry !== undefined) circuitBreaker.reset(prevEntry.proxyOrigin)
         forgetChecks(provider)
       }
       routeStates.set(provider, { fingerprint, enabled: raw?.enabled === true, token })
@@ -1611,9 +1647,17 @@ export function apply(ctx: any, config?: ProxyConfig): void {
 
   const buildNodesSnapshot = (): NodeLeaderboardEntry[] => {
     const byOrigin = new Map<string, NodeHealthInput>()
-    const registerNode = (id: string, label: string, proxyOrigin: string, statusHint?: 'unreachable') => {
+    const globalBreaker = plainBreakerConfig(config)
+    const registerNode = (
+      id: string,
+      label: string,
+      proxyOrigin: string,
+      statusHint?: 'unreachable',
+      breakerOverride?: Partial<BreakerConfig>,
+    ) => {
       const existing = byOrigin.get(proxyOrigin)
       const tracked = latencyTracker.snapshot(proxyOrigin)
+      const breakerSnap = circuitBreaker.snapshot(proxyOrigin, breakerOverride ?? globalBreaker)
       if (existing !== undefined) {
         if (statusHint === 'unreachable') existing.status = 'unreachable'
         return
@@ -1629,6 +1673,10 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         successes: tracked?.successes ?? 0,
         failures: tracked?.failures ?? 0,
         consecutiveFailures: tracked?.consecutiveFailures ?? 0,
+        breakerState: breakerSnap.state,
+        ...(breakerSnap.cooldownRemainingMs > 0
+          ? { cooldownRemainingMs: breakerSnap.cooldownRemainingMs }
+          : {}),
         ...(statusHint === 'unreachable' ? { status: 'unreachable' } : {}),
       })
     }
@@ -1636,12 +1684,13 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     const profiles = plainProfiles(config)
     for (const [profileName, preset] of Object.entries(profiles)) {
       const origin = endpointDisplayOrigin(preset)
-      if (origin !== undefined) registerNode(profileName, profileName, origin)
+      if (origin !== undefined) registerNode(profileName, profileName, origin, undefined, preset?.breaker)
     }
 
-    const defaultOrigin = endpointDisplayOrigin(plainDefaultProxy(config))
+    const defaultProxyCfg = plainDefaultProxy(config)
+    const defaultOrigin = endpointDisplayOrigin(defaultProxyCfg)
     if (defaultOrigin !== undefined) {
-      registerNode('__default__', '默认预设 (Default)', defaultOrigin)
+      registerNode('__default__', '默认预设 (Default)', defaultOrigin, undefined, defaultProxyCfg?.breaker)
     }
 
     for (const entry of current.values()) {
@@ -1649,13 +1698,28 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         plainHeartbeatEnabled(config) && heartbeatStates.get(entry.provider)?.status === 'unreachable'
           ? 'unreachable'
           : undefined
-      registerNode(entry.primaryProfileId ?? entry.provider, entry.primaryProfileId ?? entry.provider, entry.proxyOrigin, hbUnreachable)
+      registerNode(
+        entry.primaryProfileId ?? entry.provider,
+        entry.primaryProfileId ?? entry.provider,
+        entry.proxyOrigin,
+        hbUnreachable,
+        entry.breaker,
+      )
       for (const standby of entry.standbyDispatchers) {
-        registerNode(standby.profileId, standby.profileId, standby.proxyOrigin)
+        registerNode(standby.profileId, standby.profileId, standby.proxyOrigin, undefined, standby.breaker)
       }
     }
 
     return buildNodeLeaderboard([...byOrigin.values()])
+  }
+
+  const buildCircuitBreakersSnapshot = (): Record<string, CircuitBreakerSnapshot> => {
+    const globalBreaker = plainBreakerConfig(config)
+    const out: Record<string, CircuitBreakerSnapshot> = {}
+    for (const entry of current.values()) {
+      out[entry.provider] = circuitBreaker.snapshot(entry.proxyOrigin, entry.breaker ?? globalBreaker)
+    }
+    return out
   }
 
   // The page reads this same-origin JSON endpoint for the provider list. Mounted
@@ -1672,6 +1736,8 @@ export function apply(ctx: any, config?: ProxyConfig): void {
               environment: { proxy: environmentProxyOf() ?? null },
               bypassAll: plainBypassAll(config),
               poolRoutingPolicy: plainPoolRoutingPolicy(config),
+              breaker: plainBreakerConfig(config),
+              circuitBreakers: buildCircuitBreakersSnapshot(),
               nodes: buildNodesSnapshot(),
               problems: Object.fromEntries(
                 [...problems].map(([id, message]) => [id, bareMessage(message)]),
@@ -2069,6 +2135,8 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       })),
       bypassAll: plainBypassAll(config),
       poolRoutingPolicy: plainPoolRoutingPolicy(config),
+      breaker: plainBreakerConfig(config),
+      circuitBreakers: buildCircuitBreakersSnapshot(),
       nodes: buildNodesSnapshot(),
       problems: Object.fromEntries(problems),
       hits: Object.fromEntries(hits),
@@ -2122,28 +2190,38 @@ export {
   type SearchSplitConfig,
 } from './search-split.js'
 export {
+  CircuitBreakerOpenError,
   EWMA_ALPHA,
   buildDecide,
   buildRouteEntry,
+  createCircuitBreakerRegistry,
   createLatencyTracker,
   createProxyTable,
   closeTable,
   endpointDisplayOrigin,
+  isCircuitBreakerOpenError,
   proxyUrl,
   routeFingerprint,
   routeStateDecision,
   updateEwmaRtt,
+  type CircuitBreakerEvent,
+  type CircuitBreakerRegistry,
+  type CircuitBreakerSnapshot,
+  type CircuitBreakerState,
 } from './proxy-table.js'
 export {
   Config,
+  DEFAULT_BREAKER_CONFIG,
   DEFAULT_POOL_ROUTING_POLICY,
   POOL_ROUTING_POLICIES,
   ProviderProxyRoute,
   DefaultProxy,
+  normalizeBreakerConfig,
   normalizePoolRoutingPolicy,
   normalizeRoute,
   normalizeDefaultProxy,
   PROTOCOLS,
+  type BreakerConfig,
   type PoolRoutingPolicy,
 } from './config.js'
 export { defaultProxyProblem, proxyHostProblem } from './proxy-address.js'
