@@ -494,6 +494,7 @@ export function profileView(profile: Partial<ProfileValue> | undefined): Profile
     proxyTlsRejectUnauthorized: profile?.proxyTlsRejectUnauthorized !== false,
     backupProfileIds: Array.isArray(profile?.backupProfileIds) ? [...profile!.backupProfileIds] : [],
     enableProxyFailover: profile?.enableProxyFailover === true,
+    ...(profile?.breaker !== undefined ? { breaker: normalizeBreakerConfig(profile.breaker) } : {}),
   }
   if (!result.backupProfileIds.length) {
     delete (result as any).backupProfileIds

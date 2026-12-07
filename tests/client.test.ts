@@ -9428,3 +9428,46 @@ test('N30: ARIA invariants and EN/ZH dictionary parity hold for v1.5.0 routing a
     restore()
   }
 })
+
+test('N30 fix: adding a preset preserves existing per-endpoint breaker overrides on proxyProfiles', async () => {
+  const { mod, restore } = loadBundle()
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        proxyProfiles: {
+          'Fast-1': {
+            protocol: 'http',
+            host: '10.0.0.1',
+            port: 7891,
+            breaker: { threshold: 2, cooldownMs: 15_000, sampleSize: 4, errorRatePct: 25 },
+          },
+        },
+        providers: {},
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    const tree = render()
+    const nameInput = findInputsByPlaceholder(tree, '新预设名称，例如 HK-Proxy')[0]
+    assert.ok(nameInput, 'preset name input exists')
+    nameInput.props.onChange({ target: { value: 'Fast-2' } })
+    const addBtn = findButtons(render()).find(b => textsOf(b).includes('添加预设'))
+    assert.ok(addBtn, 'add preset button exists')
+    addBtn.props.onClick()
+    await writeSettle()
+
+    const write = harness.writes.find(w => w.ops.some(op => op.path[0] === 'proxyProfiles'))
+    assert.ok(write, 'proxyProfiles write occurs')
+    const writtenProfiles = write.ops[0].value
+    assert.deepEqual(writtenProfiles['Fast-1'].breaker, {
+      threshold: 2,
+      cooldownMs: 15_000,
+      sampleSize: 4,
+      errorRatePct: 25,
+    })
+    assert.ok(writtenProfiles['Fast-2'])
+  } finally {
+    restore()
+  }
+})

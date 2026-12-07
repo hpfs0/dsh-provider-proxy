@@ -889,4 +889,16 @@ test('N30: rejection matrix refuses version > 5, float version, invalid poolRout
     assert.equal(res.ok, false, `must refuse invalid v5 payload: ${JSON.stringify(item)}`)
     if (!res.ok) assert.ok(res.error.length > 0)
   }
+
+  // DefaultProxy schema validates optional per-endpoint breaker when present and omits it when absent
+  const { DefaultProxy } = schema
+  const withBreaker = DefaultProxy({
+    host: '127.0.0.1',
+    port: 7890,
+    breaker: { threshold: 3, cooldownMs: 10_000 },
+  })
+  assert.deepEqual(withBreaker.breaker, { threshold: 3, cooldownMs: 10_000 })
+  assert.throws(() =>
+    DefaultProxy({ host: '127.0.0.1', port: 7890, breaker: { threshold: 0 } }),
+  )
 })

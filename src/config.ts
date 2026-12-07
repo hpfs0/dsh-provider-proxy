@@ -130,6 +130,15 @@ export const DefaultProxy = z.object({
   backupProfileIds: z.array(z.string()).default([]),
   /** Whether active-standby failover across proxies is enabled (N26). */
   enableProxyFailover: z.boolean().default(false),
+  /** Optional per-endpoint circuit breaker override (N28). */
+  breaker: z
+    .object({
+      threshold: z.number().min(1),
+      cooldownMs: z.number().min(0),
+      sampleSize: z.number().min(1),
+      errorRatePct: z.number().min(0).max(100),
+    })
+    .default(undefined),
 })
 
 /**
@@ -193,6 +202,15 @@ export const ProviderProxyRoute = z.object({
   backupProfileIds: z.array(z.string()).default([]),
   /** Whether active-standby failover across proxies is enabled (N26). */
   enableProxyFailover: z.boolean().default(false),
+  /** Optional per-endpoint circuit breaker override (N28). */
+  breaker: z
+    .object({
+      threshold: z.number().min(1),
+      cooldownMs: z.number().min(0),
+      sampleSize: z.number().min(1),
+      errorRatePct: z.number().min(0).max(100),
+    })
+    .default(undefined),
 })
 
 export const Config = z.object({
