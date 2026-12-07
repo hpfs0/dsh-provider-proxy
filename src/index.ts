@@ -485,7 +485,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         ...(meta?.selectedProfileId ? { selectedProfileId: meta.selectedProfileId } : {}),
         ...(meta?.retries ? { retries: meta.retries } : {}),
       })
-      if (ok) {
+      if (ok && !meta?.selectedProfileId && !meta?.failoverProfileId && !meta?.fallback) {
         const hb = heartbeatStates.get(provider)
         if (hb !== undefined) {
           heartbeatStates.set(provider, {
@@ -1445,6 +1445,16 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     current = next.entries
     problems = next.problems
 
+    const collectOrigins = (entry: RouteEntry | undefined, target: Set<string>): void => {
+      if (entry === undefined) return
+      target.add(entry.proxyOrigin)
+      for (const standby of entry.standbyDispatchers ?? []) {
+        target.add(standby.proxyOrigin)
+      }
+    }
+    const originsToMaybeReset = new Set<string>()
+    const originsKeptUnchanged = new Set<string>()
+
     const configured = new Set(Object.keys(providers))
     for (const provider of [...heartbeatStates.keys()]) {
       if (!configured.has(provider) || providers[provider]?.enabled !== true) {
@@ -1453,6 +1463,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     }
     for (const provider of [...routeStates.keys()]) {
       if (configured.has(provider)) continue
+      collectOrigins(previous.get(provider), originsToMaybeReset)
       routeStates.delete(provider)
       lastUse.delete(provider)
       primaryFailures.delete(provider)
@@ -1483,9 +1494,10 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         lastUse.delete(provider)
         primaryFailures.delete(provider)
         heartbeatStates.delete(provider)
-        const prevEntry = previous.get(provider)
-        if (prevEntry !== undefined) circuitBreaker.reset(prevEntry.proxyOrigin)
+        collectOrigins(previous.get(provider), originsToMaybeReset)
         forgetChecks(provider)
+      } else {
+        collectOrigins(current.get(provider), originsKeptUnchanged)
       }
       routeStates.set(provider, { fingerprint, enabled: raw?.enabled === true, token })
     }
@@ -1537,6 +1549,14 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       previousSearchIdentity !== searchDedicatedIdentity
     ) {
       primaryFailures.delete(WEB_SEARCH_KEY)
+      collectOrigins(previousSearch, originsToMaybeReset)
+    } else {
+      collectOrigins(searchDedicated, originsKeptUnchanged)
+    }
+    for (const origin of originsToMaybeReset) {
+      if (!originsKeptUnchanged.has(origin)) {
+        circuitBreaker.reset(origin)
+      }
     }
     if (previousSearch !== undefined) {
       // Retired like a table entry: a search stream that has not issued its

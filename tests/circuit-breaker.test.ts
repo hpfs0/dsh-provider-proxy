@@ -436,3 +436,191 @@ test('N28: e2e apply() emits circuit-breaker event, publishes state on /provider
     await origin.close()
   }
 })
+
+test('N28 fix: lowest-latency triggers failover alert when primary breaker is open, and 502 breaker trip returns 502 instead of direct fallback', async () => {
+  const origin = await startOriginServer()
+  const standbyProxy = await startHealthyProxy('standby-ok')
+  let proxy502Hits = 0
+  const proxy502 = createServer((_req, res) => {
+    proxy502Hits += 1
+    res.writeHead(502, { 'content-type': 'text/plain' })
+    res.end('bad gateway')
+  })
+  await new Promise<void>(resolve => proxy502.listen(0, '127.0.0.1', () => resolve()))
+  const { port: port502 } = proxy502.address() as { port: number }
+
+  const breaker = createCircuitBreakerRegistry()
+  const router = acquireFetchRouter()
+  const agent502 = new ProxyAgent({ uri: `http://127.0.0.1:${port502}` })
+  const agentStandby = new ProxyAgent({ uri: `http://127.0.0.1:${standbyProxy.port}` })
+
+  try {
+    // With threshold=2, retryAttempts=2, enableFallbackDirect=true, no standbys:
+    // 2nd 502 trips breaker open; must return 502 instead of bypassing proxy via enableFallbackDirect!
+    const res1 = (await router.run(
+      {
+        dispatcher: agent502,
+        primaryNodeKey: 'node-502',
+        circuitBreaker: breaker,
+        breakerConfig: { threshold: 2, cooldownMs: 30_000, sampleSize: 6, errorRatePct: 50 },
+        retryAttempts: 2,
+        retryBackoffBaseMs: 0,
+        enableFallbackDirect: true,
+      },
+      () => fetch(origin.url),
+    )) as Response
+    assert.equal(res1.status, 502)
+    assert.equal(breaker.peekState('node-502'), 'open')
+    assert.equal(origin.getHits(), 0, '502 tripping breaker must not bypass proxy to direct origin')
+    assert.equal(proxy502Hits, 2)
+
+    // Under lowest-latency with primary breaker OPEN (and primaryFailures not set),
+    // routing to standby must report failoverProfileId & onFailover!
+    let failoverId: string | undefined
+    let settledMeta: any
+    const res2 = (await router.run(
+      {
+        dispatcher: agent502,
+        primaryNodeKey: 'node-502',
+        enableProxyFailover: true,
+        poolRoutingPolicy: 'lowest-latency',
+        standbyDispatchers: [
+          { profileId: 'standby-ok', dispatcher: agentStandby, nodeKey: 'standby-ok' },
+        ],
+        circuitBreaker: breaker,
+        onFailover: id => {
+          failoverId = id
+        },
+        onSettle: (_ok, _detail, meta) => {
+          settledMeta = meta
+        },
+      },
+      () => fetch(origin.url),
+    )) as Response
+    assert.equal(res2.status, 200)
+    assert.equal(failoverId, 'standby-ok')
+    assert.equal(settledMeta?.failoverProfileId, 'standby-ok')
+  } finally {
+    await agent502.close()
+    await agentStandby.close()
+    router.release()
+    await new Promise<void>(resolve => proxy502.close(() => resolve()))
+    await standbyProxy.close()
+    await origin.close()
+  }
+})
+
+test('N28 fix: standby success under lowest-latency does not heal primary heartbeat and unrelated route rebuild keeps shared open breaker', async () => {
+  const origin = await startOriginServer()
+  const badPort = await getUnusedPort()
+  const standbyProxy = await startHealthyProxy('standby-ok')
+
+  const events = new EventEmitter()
+  const effects: (() => unknown)[] = []
+  let volatileListener: (() => void) | undefined
+
+  const config: any = {
+    providers: {
+      openai: {
+        enabled: true,
+        profileId: 'Bad-Primary',
+        enableProxyFailover: true,
+        backupProfileIds: ['Good-Standby'],
+      },
+      anthropic: {
+        enabled: true,
+        profileId: 'Bad-Primary',
+      },
+    },
+    proxyProfiles: {
+      'Bad-Primary': { protocol: 'http', host: '127.0.0.1', port: badPort },
+      'Good-Standby': { protocol: 'http', host: '127.0.0.1', port: standbyProxy.port },
+    },
+    poolRoutingPolicy: 'lowest-latency',
+    heartbeatEnabled: true,
+    breaker: { threshold: 2, cooldownMs: 30_000, sampleSize: 6, errorRatePct: 50 },
+    localDirect: false,
+  }
+
+  const ctx: any = {
+    logger: { info: () => {}, warn: () => {} },
+    llm: {
+      listProviders: () => [
+        { id: 'openai', name: 'OpenAI' },
+        { id: 'anthropic', name: 'Anthropic' },
+      ],
+    },
+    on: (name: string, fn: (...args: any[]) => unknown) => {
+      events.on(name, fn)
+      if (name === 'loader/volatile-update') volatileListener = fn as () => void
+      return () => events.off(name, fn)
+    },
+    effect: (fn: () => unknown) => {
+      effects.push(fn)
+    },
+  }
+
+  apply(ctx, config)
+  const cleanup = effects.map(fn => fn())
+
+  try {
+    // Mark primary unreachable in heartbeat for openai
+    ctx.providerProxyState.setHeartbeatState('openai', {
+      status: 'unreachable',
+      lastCheckAt: Date.now(),
+      latencyMs: null,
+      fails: 3,
+      error: 'ECONNREFUSED',
+    })
+
+    const callProvider = async (provider: string) => {
+      const listeners = events.rawListeners('llm/stream') as ((opts: any, next: any) => AsyncIterable<any>)[]
+      const stream = listeners[0](
+        { provider },
+        () =>
+          (async function* () {
+            const res = await fetch(origin.url)
+            yield await res.json()
+          })(),
+      )
+      for await (const _chunk of stream) {
+        // consume
+      }
+    }
+
+    // Trip Bad-Primary breaker open via anthropic (no standby)
+    await assert.rejects(() => callProvider('anthropic'))
+    await assert.rejects(() => callProvider('anthropic'))
+    assert.equal(ctx.providerProxyState.circuitBreakers.anthropic.state, 'open')
+
+    // Call openai: Bad-Primary is open, so lowest-latency routes to Good-Standby and succeeds
+    await callProvider('openai')
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(
+      ctx.providerProxyState.heartbeat.openai.status,
+      'unreachable',
+      'standby response must not falsely heal primary heartbeat unreachable status',
+    )
+    assert.equal(
+      ctx.providerProxyState.lastUse.openai.failoverProfileId,
+      'Good-Standby',
+      'standby takeover while primary breaker is open must be recorded',
+    )
+
+    // Edit openai onlyHosts and trigger volatile rebuild: anthropic still uses Bad-Primary,
+    // so Bad-Primary open circuit breaker must NOT be reset!
+    config.providers.openai.onlyHosts = 'example.com'
+    volatileListener?.()
+    assert.equal(
+      ctx.providerProxyState.circuitBreakers.anthropic.state,
+      'open',
+      'unrelated route rebuild must not reset shared proxy open circuit breaker',
+    )
+  } finally {
+    for (const fn of cleanup) {
+      if (typeof fn === 'function') await fn()
+    }
+    await standbyProxy.close()
+    await origin.close()
+  }
+})

@@ -541,12 +541,12 @@ function installSharedRouter(): RouterState {
       active.standbyDispatchers.length > 0
 
     const primaryNodeKey = nodeKeyFor(active.dispatcher, active.primaryNodeKey)
+    const primaryBreakerOpen = breaker.peekState(primaryNodeKey, active.breakerConfig) === 'open'
     rawCandidates.push({
       kind: 'primary',
       dispatcher: active.dispatcher,
       nodeKey: primaryNodeKey,
-      isHealthy:
-        !isPrimaryDown && breaker.peekState(primaryNodeKey, active.breakerConfig) !== 'open',
+      isHealthy: !isPrimaryDown && !primaryBreakerOpen,
       breakerConfig: active.breakerConfig,
     })
     if (hasStandbys) {
@@ -618,17 +618,33 @@ function installSharedRouter(): RouterState {
                 `HTTP_${response.status}`,
               )
               if (signal?.aborted) throw abortError(signal)
-              try {
-                await response.body?.cancel?.()
-              } catch {}
               if (snap.state === 'open') {
-                lastError = new CircuitBreakerOpenError(candidate.nodeKey, snap.cooldownRemainingMs)
                 if (candidate.kind === 'primary') {
                   setPrimaryFailed()
                   primaryFailedThisCall = true
                 }
-                break
+                const hasRemainingCandidate = candidates
+                  .slice(i + 1)
+                  .some(c => breaker.peekState(c.nodeKey, c.breakerConfig) !== 'open')
+                if (hasRemainingCandidate) {
+                  try {
+                    await response.body?.cancel?.()
+                  } catch {}
+                  lastError = new CircuitBreakerOpenError(candidate.nodeKey, snap.cooldownRemainingMs)
+                  break
+                }
+                if (candidate.kind === 'standby') {
+                  selectedProfileId = candidate.profileId
+                  if (policy === 'priority' || isPrimaryDown || primaryBreakerOpen || primaryFailedThisCall) {
+                    failoverProfileId = candidate.profileId
+                    active.onFailover?.(candidate.profileId)
+                  }
+                }
+                return response
               }
+              try {
+                await response.body?.cancel?.()
+              } catch {}
               totalRetries += 1
               active.onRetry?.(totalRetries, response)
               retry5xxDelay = fullJitterBackoff(totalRetries - 1, baseBackoffMs)
@@ -649,10 +665,10 @@ function installSharedRouter(): RouterState {
                 )
               }
               if (candidate.kind === 'primary') {
-                setPrimaryRecovered()
+                if (responseOk) setPrimaryRecovered()
               } else {
                 selectedProfileId = candidate.profileId
-                if (policy === 'priority' || isPrimaryDown || primaryFailedThisCall) {
+                if (policy === 'priority' || isPrimaryDown || primaryBreakerOpen || primaryFailedThisCall) {
                   failoverProfileId = candidate.profileId
                   active.onFailover?.(candidate.profileId)
                 }
