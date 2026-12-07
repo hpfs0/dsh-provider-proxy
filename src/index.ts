@@ -514,6 +514,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       })),
       enableProxyFailover: route.enableProxyFailover,
       poolRoutingPolicy: plainPoolRoutingPolicy(config),
+      poolKey: failoverKey,
       primaryNodeKey: route.proxyOrigin,
       latencyTracker,
       breakerConfig: route.breaker ?? globalBreaker,

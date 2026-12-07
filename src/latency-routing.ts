@@ -84,14 +84,15 @@ function emptyStats(nodeKey: string): NodeLatencyStats {
  */
 function nodeWeight(stats: NodeLatencyStats | undefined): number {
   if (!stats) return 4
-  if (stats.consecutiveFailures > 0) {
-    return Math.max(1, 4 - stats.consecutiveFailures)
-  }
+  let baseWeight = 4
   if (stats.ewmaMs !== null) {
-    if (stats.ewmaMs > 1500) return 1
-    if (stats.ewmaMs > 500) return 2
+    if (stats.ewmaMs > 1500) baseWeight = 1
+    else if (stats.ewmaMs > 500) baseWeight = 2
   }
-  return 4
+  if (stats.consecutiveFailures > 0) {
+    return Math.max(1, baseWeight - stats.consecutiveFailures)
+  }
+  return baseWeight
 }
 
 /** Create a mutable latency and SWRR routing tracker. */
@@ -167,17 +168,32 @@ export function createLatencyTracker(): LatencyTracker {
       }
 
       if (policy === 'lowest-latency') {
-        const indexed = healthy.map((item, idx) => ({
-          item,
-          idx,
-          ewmaMs: statsMap.get(item.nodeKey)?.ewmaMs ?? null,
-        }))
+        const indexed = healthy.map((item, idx) => {
+          const stats = statsMap.get(item.nodeKey)
+          return {
+            item,
+            idx,
+            ewmaMs: stats?.ewmaMs ?? null,
+            consecutiveFailures: stats?.consecutiveFailures ?? 0,
+          }
+        })
         indexed.sort((a, b) => {
-          // Explore unmeasured healthy nodes once so every node gets an initial RTT sample.
-          if (a.ewmaMs === null && b.ewmaMs === null) return a.idx - b.idx
-          if (a.ewmaMs === null) return -1
-          if (b.ewmaMs === null) return 1
-          if (a.ewmaMs !== b.ewmaMs) return a.ewmaMs - b.ewmaMs
+          const aUnmeasuredClean = a.ewmaMs === null && a.consecutiveFailures === 0
+          const bUnmeasuredClean = b.ewmaMs === null && b.consecutiveFailures === 0
+          // Explore unmeasured clean nodes once so every node gets an initial RTT sample,
+          // but do not let an unmeasured node that is already failing steal traffic from measured nodes.
+          if (aUnmeasuredClean && bUnmeasuredClean) return a.idx - b.idx
+          if (aUnmeasuredClean) return -1
+          if (bUnmeasuredClean) return 1
+          if (a.ewmaMs !== null && b.ewmaMs === null) return -1
+          if (a.ewmaMs === null && b.ewmaMs !== null) return 1
+          if (a.ewmaMs === null && b.ewmaMs === null) {
+            if (a.consecutiveFailures !== b.consecutiveFailures) {
+              return a.consecutiveFailures - b.consecutiveFailures
+            }
+            return a.idx - b.idx
+          }
+          if (a.ewmaMs !== b.ewmaMs) return a.ewmaMs! - b.ewmaMs!
           return a.idx - b.idx
         })
         return [...indexed.map(x => x.item), ...unhealthy]
@@ -188,6 +204,10 @@ export function createLatencyTracker(): LatencyTracker {
       if (!poolState) {
         poolState = new Map<string, number>()
         swrrWeights.set(poolKey, poolState)
+      }
+      const activeKeys = new Set(healthy.map(node => node.nodeKey))
+      for (const staleKey of poolState.keys()) {
+        if (!activeKeys.has(staleKey)) poolState.delete(staleKey)
       }
       let totalWeight = 0
       let bestIndex = 0

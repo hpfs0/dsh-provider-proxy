@@ -416,3 +416,95 @@ test('N27: e2e apply() routes with lowest-latency policy and publishes leaderboa
     await origin.close()
   }
 })
+
+test('N27 fix: slow failing node does not gain higher SWRR weight and unmeasured failing node does not starve measured healthy node', () => {
+  const tracker = createLatencyTracker()
+  // Node-Fast: 40ms (weight 4); Node-Slow: 2000ms (base weight 1), then fails once.
+  tracker.recordSuccess('fast', 40)
+  tracker.recordSuccess('slow', 2000)
+  tracker.recordFailure('slow')
+
+  const nodes = [
+    { nodeKey: 'fast', isHealthy: true, id: 'fast' },
+    { nodeKey: 'slow', isHealthy: true, id: 'slow' },
+  ]
+  const picks: string[] = []
+  for (let i = 0; i < 10; i++) {
+    picks.push(tracker.selectCandidates('round-robin', 'pool-weight', nodes)[0].id)
+  }
+  const slowCount = picks.filter(id => id === 'slow').length
+  const fastCount = picks.filter(id => id === 'fast').length
+  assert.equal(fastCount, 8, 'fast node (weight 4) gets 4/5 of traffic')
+  assert.equal(slowCount, 2, 'slow failing node stays at weight 1 (1/5), never inverted to weight 3')
+
+  // Unmeasured node that already failed once must rank behind measured healthy node in lowest-latency
+  const tracker2 = createLatencyTracker()
+  tracker2.recordSuccess('measured', 120)
+  tracker2.recordFailure('broken-unmeasured')
+  const ordered = tracker2.selectCandidates('lowest-latency', 'pool-ll', [
+    { nodeKey: 'broken-unmeasured', isHealthy: true, id: 'broken' },
+    { nodeKey: 'measured', isHealthy: true, id: 'measured' },
+  ])
+  assert.deepEqual(
+    ordered.map(n => n.id),
+    ['measured', 'broken'],
+    'unmeasured node with consecutiveFailures > 0 does not preempt measured healthy node',
+  )
+})
+
+test('N27 fix: shared primary across different standby pools maintains isolated SWRR weights', async () => {
+  const origin = await startOriginServer()
+  const primary = await startDelayedProxy('P', 5)
+  const standbyB = await startDelayedProxy('B', 5)
+  const standbyC = await startDelayedProxy('C', 5)
+  const router = acquireFetchRouter()
+  const agentP = new ProxyAgent({ uri: `http://127.0.0.1:${primary.port}` })
+  const agentB = new ProxyAgent({ uri: `http://127.0.0.1:${standbyB.port}` })
+  const agentC = new ProxyAgent({ uri: `http://127.0.0.1:${standbyC.port}` })
+  const tracker = createLatencyTracker()
+
+  try {
+    // Interleave requests across two providers sharing primary P but using different standbys B and C.
+    for (let i = 0; i < 4; i++) {
+      const res1 = (await router.run(
+        {
+          dispatcher: agentP,
+          enableProxyFailover: true,
+          poolRoutingPolicy: 'round-robin',
+          poolKey: 'provider-1',
+          primaryNodeKey: 'node-P',
+          latencyTracker: tracker,
+          standbyDispatchers: [{ profileId: 'B', dispatcher: agentB, nodeKey: 'node-B' }],
+        },
+        () => fetch(origin.url),
+      )) as Response
+      await res1.json()
+
+      const res2 = (await router.run(
+        {
+          dispatcher: agentP,
+          enableProxyFailover: true,
+          poolRoutingPolicy: 'round-robin',
+          poolKey: 'provider-2',
+          primaryNodeKey: 'node-P',
+          latencyTracker: tracker,
+          standbyDispatchers: [{ profileId: 'C', dispatcher: agentC, nodeKey: 'node-C' }],
+        },
+        () => fetch(origin.url),
+      )) as Response
+      await res2.json()
+    }
+    assert.equal(standbyB.getHits(), 2, 'provider-1 distributes evenly across P and B')
+    assert.equal(standbyC.getHits(), 2, 'provider-2 distributes evenly across P and C')
+    assert.equal(primary.getHits(), 4, 'primary P receives half of each pool (2 + 2 = 4)')
+  } finally {
+    await agentP.close()
+    await agentB.close()
+    await agentC.close()
+    router.release()
+    await primary.close()
+    await standbyB.close()
+    await standbyC.close()
+    await origin.close()
+  }
+})

@@ -268,6 +268,7 @@ export interface RouterStore {
   standbyDispatchers?: readonly StandbyDispatcher[]
   enableProxyFailover?: boolean
   poolRoutingPolicy?: PoolRoutingPolicy
+  poolKey?: string
   primaryNodeKey?: string
   latencyTracker?: LatencyTracker
   breakerConfig?: Partial<BreakerConfig>
@@ -563,7 +564,8 @@ function installSharedRouter(): RouterState {
       }
     }
 
-    const candidates = tracker.selectCandidates(policy, primaryNodeKey, rawCandidates)
+    const swrrPoolKey = `${active.poolKey ?? primaryNodeKey}\u0000${rawCandidates.map(c => c.nodeKey).join('\u0000')}`
+    const candidates = tracker.selectCandidates(policy, swrrPoolKey, rawCandidates)
 
     let isFallback = false
     let failoverProfileId: string | undefined
