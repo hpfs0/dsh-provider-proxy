@@ -1738,7 +1738,15 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     const globalBreaker = plainBreakerConfig(config)
     const out: Record<string, CircuitBreakerSnapshot> = {}
     for (const entry of current.values()) {
-      out[entry.provider] = circuitBreaker.snapshot(entry.proxyOrigin, entry.breaker ?? globalBreaker)
+      const snap = circuitBreaker.snapshot(entry.proxyOrigin, entry.breaker ?? globalBreaker)
+      if (snap.state === 'open' && entry.enableProxyFailover && entry.standbyDispatchers.length > 0) {
+        const hasHealthyStandby = entry.standbyDispatchers.some(
+          s => circuitBreaker.peekState(s.proxyOrigin, s.breaker ?? globalBreaker) !== 'open',
+        )
+        out[entry.provider] = hasHealthyStandby ? { ...snap, hasHealthyStandby: true } : snap
+      } else {
+        out[entry.provider] = snap
+      }
     }
     return out
   }

@@ -89,6 +89,7 @@ export type CircuitBreakerInfo = {
   cooldownMs: number
   cooldownRemainingMs: number
   lastError?: string
+  hasHealthyStandby?: boolean
 }
 
 /** What the Host endpoint publishes: provider rows, hit counts, rejected routes. */
@@ -432,6 +433,7 @@ export async function fetchCatalog(): Promise<Catalog> {
           cooldownMs: typeof entry.cooldownMs === 'number' ? entry.cooldownMs : 30_000,
           cooldownRemainingMs: typeof entry.cooldownRemainingMs === 'number' ? entry.cooldownRemainingMs : 0,
           ...(typeof entry.lastError === 'string' ? { lastError: entry.lastError } : {}),
+          ...(entry.hasHealthyStandby === true ? { hasHealthyStandby: true } : {}),
         }
       }
     }

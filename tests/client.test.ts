@@ -9471,3 +9471,67 @@ test('N30 fix: adding a preset preserves existing per-endpoint breaker overrides
     restore()
   }
 })
+
+test('N28/N30 fix: primary-open with healthy standby suppresses fast-fail banner and breaker inputs allow clearing to type', async () => {
+  const { mod, restore } = loadBundle(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      providers: [{ id: 'openai', name: 'OpenAI', live: true }],
+      circuitBreakers: {
+        openai: {
+          nodeKey: 'http://127.0.0.1:7891',
+          state: 'open',
+          consecutiveFailures: 5,
+          windowTotal: 5,
+          windowFailures: 5,
+          errorRatePct: 100,
+          cooldownMs: 30_000,
+          cooldownRemainingMs: 12_000,
+          hasHealthyStandby: true,
+        },
+      },
+    }),
+  }))
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        breaker: { threshold: 5, cooldownMs: 30_000, sampleSize: 6, errorRatePct: 50 },
+        providers: {
+          openai: {
+            enabled: true,
+            profileId: 'Node-A',
+            enableProxyFailover: true,
+            backupProfileIds: ['Node-B'],
+          },
+        },
+        proxyProfiles: {
+          'Node-A': { protocol: 'http', host: '127.0.0.1', port: 7891 },
+          'Node-B': { protocol: 'http', host: '127.0.0.1', port: 7892 },
+        },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    const tree = render()
+    const allText = textsOf(tree).join(' ')
+    assert.ok(!allText.includes('熔断保护触发'), 'healthy standby suppresses fast-fail dashboard alert banner')
+    assert.ok(allText.includes('[主节点已熔断（冷却中 12s）]'), 'card renders primary-only open badge')
+
+    // Clearing threshold input stays empty while typing, then persists new value without snapping to default
+    const thresholdInput = findInputsUnderLabel(globalBlockOf(tree), '连续失败阈值')[0]
+    thresholdInput.props.onChange({ target: { value: '' } })
+    assert.equal(findInputsUnderLabel(globalBlockOf(render()), '连续失败阈值')[0].props.value, '')
+    findInputsUnderLabel(globalBlockOf(render()), '连续失败阈值')[0].props.onChange({ target: { value: '12' } })
+    findInputsUnderLabel(globalBlockOf(render()), '连续失败阈值')[0].props.onBlur({ target: { value: '12' } })
+    await writeSettle()
+
+    const breakerWrite = harness.writes.find(w =>
+      w.ops.some(op => op.path[0] === 'breaker' && op.value?.threshold === 12),
+    )
+    assert.ok(breakerWrite, 'cleared and re-typed threshold persists cleanly')
+  } finally {
+    restore()
+  }
+})

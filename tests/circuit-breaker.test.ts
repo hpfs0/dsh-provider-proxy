@@ -616,6 +616,16 @@ test('N28 fix: standby success under lowest-latency does not heal primary heartb
       'open',
       'unrelated route rebuild must not reset shared proxy open circuit breaker',
     )
+    assert.equal(
+      ctx.providerProxyState.circuitBreakers.openai.hasHealthyStandby,
+      true,
+      'route with open primary and healthy standby marks hasHealthyStandby=true',
+    )
+    assert.equal(
+      ctx.providerProxyState.circuitBreakers.anthropic.hasHealthyStandby,
+      undefined,
+      'route without standby does not set hasHealthyStandby',
+    )
   } finally {
     for (const fn of cleanup) {
       if (typeof fn === 'function') await fn()

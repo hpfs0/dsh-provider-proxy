@@ -28,6 +28,7 @@ export interface CircuitBreakerSnapshot {
   cooldownMs: number
   cooldownRemainingMs: number
   lastError?: string
+  hasHealthyStandby?: boolean
 }
 
 export interface CircuitBreakerEvent {

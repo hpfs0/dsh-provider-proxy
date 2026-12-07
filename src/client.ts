@@ -1465,21 +1465,33 @@ function renderPage(ctx: any): unknown {
     if (cb === undefined || cb.state === 'closed') return null
     if (cb.state === 'open') {
       const secs = Math.max(1, Math.ceil((cb.cooldownRemainingMs || cb.cooldownMs || 30_000) / 1000))
+      const primaryOnly = cb.hasHealthyStandby === true
       return h(
         'span',
         {
           key: `${rowId}:breaker-open`,
           className: styles.heartbeatWarningBadge,
-          style: {
-            ...S.heartbeatWarningBadge,
-            color: 'var(--dsw-alias-state-error-primary, #f85149)',
-            borderColor: 'var(--dsw-alias-state-error-border, rgba(248, 81, 73, 0.4))',
-            background: 'var(--dsw-alias-state-error-subtle, rgba(248, 81, 73, 0.12))',
-          },
+          style: primaryOnly
+            ? {
+                ...S.heartbeatWarningBadge,
+                color: 'var(--dsw-alias-state-warning-primary, #d29922)',
+                borderColor: 'var(--dsw-alias-state-warning-border, rgba(210, 153, 34, 0.4))',
+                background: 'var(--dsw-alias-state-warning-subtle, rgba(210, 153, 34, 0.12))',
+              }
+            : {
+                ...S.heartbeatWarningBadge,
+                color: 'var(--dsw-alias-state-error-primary, #f85149)',
+                borderColor: 'var(--dsw-alias-state-error-border, rgba(248, 81, 73, 0.4))',
+                background: 'var(--dsw-alias-state-error-subtle, rgba(248, 81, 73, 0.12))',
+              },
         },
-        typeof t.breakerOpenTag === 'function'
-          ? t.breakerOpenTag(secs)
-          : `[已熔断（冷却中 ${secs}s）]`,
+        primaryOnly
+          ? typeof t.breakerPrimaryOpenTag === 'function'
+            ? t.breakerPrimaryOpenTag(secs)
+            : `[主节点已熔断（冷却中 ${secs}s）]`
+          : typeof t.breakerOpenTag === 'function'
+            ? t.breakerOpenTag(secs)
+            : `[已熔断（冷却中 ${secs}s）]`,
       )
     }
     return h(
@@ -1634,6 +1646,7 @@ function renderPage(ctx: any): unknown {
    * by provider id, and a sentinel would surface as a phantom provider row.
    */
   const [globalDraft, setGlobalDraft] = (React.useState ?? ((v: any) => [v, () => {}]))({})
+  const [breakerInputDraft, setBreakerInputDraft] = (React.useState ?? ((v: any) => [v, () => {}]))({})
   const editGlobal = (field: string, value: unknown) =>
     setGlobalDraft((current: any) => ({ ...current, [field]: value }))
 
@@ -3930,6 +3943,7 @@ function renderPage(ctx: any): unknown {
       setDefaultDraft({})
       setProfileDraft({})
       setGlobalDraft({})
+      setBreakerInputDraft({})
       // A self-check result belongs to the configuration it was measured on
       // (the README promises it disappears with that configuration). A restore
       // replaces the configuration wholesale, so every result — live, pending,
@@ -4378,15 +4392,27 @@ function renderPage(ctx: any): unknown {
             type: 'number',
             min: 1,
             max: 50,
-            value: globalBreaker.threshold,
+            value: breakerInputDraft.threshold ?? globalBreaker.threshold,
             'aria-label': t.breakerThreshold,
             'aria-describedby': 'dsh-proxy-breaker-threshold-hint',
             onChange: (event: any) => {
-              const parsed = Number.parseInt(event.target.value, 10)
-              bindGlobal('breaker')({
-                ...globalBreaker,
-                threshold: Number.isNaN(parsed) ? 5 : Math.max(1, parsed),
-              })
+              const raw = String(event.target.value ?? '')
+              setBreakerInputDraft((curr: any) => ({ ...curr, threshold: raw }))
+              const parsed = Number.parseInt(raw, 10)
+              if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 50) {
+                bindGlobal('breaker')({ ...globalBreaker, threshold: parsed })
+              }
+            },
+            onBlur: (event: any) => {
+              const raw = String(event.target.value ?? '')
+              const parsed = Number.parseInt(raw, 10)
+              setBreakerInputDraft((curr: any) => ({ ...curr, threshold: undefined }))
+              if (raw.trim() !== '' && Number.isInteger(parsed)) {
+                const clamped = Math.max(1, Math.min(50, parsed))
+                if (clamped !== globalBreaker.threshold) {
+                  bindGlobal('breaker')({ ...globalBreaker, threshold: clamped })
+                }
+              }
             },
           }),
           h('span', { className: styles.hint, style: S.hint, id: 'dsh-proxy-breaker-threshold-hint' }, t.breakerThresholdHint),
@@ -4401,15 +4427,27 @@ function renderPage(ctx: any): unknown {
             type: 'number',
             min: 1,
             max: 600,
-            value: Math.round(globalBreaker.cooldownMs / 1000),
+            value: breakerInputDraft.cooldownSec ?? Math.round(globalBreaker.cooldownMs / 1000),
             'aria-label': t.breakerCooldownSec,
             'aria-describedby': 'dsh-proxy-breaker-cooldown-hint',
             onChange: (event: any) => {
-              const parsed = Number.parseInt(event.target.value, 10)
-              bindGlobal('breaker')({
-                ...globalBreaker,
-                cooldownMs: Number.isNaN(parsed) ? 30_000 : Math.max(1, parsed) * 1000,
-              })
+              const raw = String(event.target.value ?? '')
+              setBreakerInputDraft((curr: any) => ({ ...curr, cooldownSec: raw }))
+              const parsed = Number.parseInt(raw, 10)
+              if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 600) {
+                bindGlobal('breaker')({ ...globalBreaker, cooldownMs: parsed * 1000 })
+              }
+            },
+            onBlur: (event: any) => {
+              const raw = String(event.target.value ?? '')
+              const parsed = Number.parseInt(raw, 10)
+              setBreakerInputDraft((curr: any) => ({ ...curr, cooldownSec: undefined }))
+              if (raw.trim() !== '' && Number.isInteger(parsed)) {
+                const clampedMs = Math.max(1, Math.min(600, parsed)) * 1000
+                if (clampedMs !== globalBreaker.cooldownMs) {
+                  bindGlobal('breaker')({ ...globalBreaker, cooldownMs: clampedMs })
+                }
+              }
             },
           }),
           h('span', { className: styles.hint, style: S.hint, id: 'dsh-proxy-breaker-cooldown-hint' }, t.breakerCooldownSecHint),
@@ -4424,15 +4462,27 @@ function renderPage(ctx: any): unknown {
             type: 'number',
             min: 1,
             max: 100,
-            value: globalBreaker.sampleSize,
+            value: breakerInputDraft.sampleSize ?? globalBreaker.sampleSize,
             'aria-label': t.breakerSampleSize,
             'aria-describedby': 'dsh-proxy-breaker-sample-hint',
             onChange: (event: any) => {
-              const parsed = Number.parseInt(event.target.value, 10)
-              bindGlobal('breaker')({
-                ...globalBreaker,
-                sampleSize: Number.isNaN(parsed) ? 6 : Math.max(1, parsed),
-              })
+              const raw = String(event.target.value ?? '')
+              setBreakerInputDraft((curr: any) => ({ ...curr, sampleSize: raw }))
+              const parsed = Number.parseInt(raw, 10)
+              if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 100) {
+                bindGlobal('breaker')({ ...globalBreaker, sampleSize: parsed })
+              }
+            },
+            onBlur: (event: any) => {
+              const raw = String(event.target.value ?? '')
+              const parsed = Number.parseInt(raw, 10)
+              setBreakerInputDraft((curr: any) => ({ ...curr, sampleSize: undefined }))
+              if (raw.trim() !== '' && Number.isInteger(parsed)) {
+                const clamped = Math.max(1, Math.min(100, parsed))
+                if (clamped !== globalBreaker.sampleSize) {
+                  bindGlobal('breaker')({ ...globalBreaker, sampleSize: clamped })
+                }
+              }
             },
           }),
           h('span', { className: styles.hint, style: S.hint, id: 'dsh-proxy-breaker-sample-hint' }, t.breakerSampleSizeHint),
@@ -4447,15 +4497,27 @@ function renderPage(ctx: any): unknown {
             type: 'number',
             min: 1,
             max: 100,
-            value: globalBreaker.errorRatePct,
+            value: breakerInputDraft.errorRatePct ?? globalBreaker.errorRatePct,
             'aria-label': t.breakerErrorRatePct,
             'aria-describedby': 'dsh-proxy-breaker-rate-hint',
             onChange: (event: any) => {
-              const parsed = Number.parseInt(event.target.value, 10)
-              bindGlobal('breaker')({
-                ...globalBreaker,
-                errorRatePct: Number.isNaN(parsed) ? 50 : Math.max(1, Math.min(100, parsed)),
-              })
+              const raw = String(event.target.value ?? '')
+              setBreakerInputDraft((curr: any) => ({ ...curr, errorRatePct: raw }))
+              const parsed = Number.parseInt(raw, 10)
+              if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 100) {
+                bindGlobal('breaker')({ ...globalBreaker, errorRatePct: parsed })
+              }
+            },
+            onBlur: (event: any) => {
+              const raw = String(event.target.value ?? '')
+              const parsed = Number.parseInt(raw, 10)
+              setBreakerInputDraft((curr: any) => ({ ...curr, errorRatePct: undefined }))
+              if (raw.trim() !== '' && Number.isInteger(parsed)) {
+                const clamped = Math.max(1, Math.min(100, parsed))
+                if (clamped !== globalBreaker.errorRatePct) {
+                  bindGlobal('breaker')({ ...globalBreaker, errorRatePct: clamped })
+                }
+              }
             },
           }),
           h('span', { className: styles.hint, style: S.hint, id: 'dsh-proxy-breaker-rate-hint' }, t.breakerErrorRatePctHint),
@@ -5357,7 +5419,8 @@ function renderPage(ctx: any): unknown {
         row =>
           effectiveConfigured[row.id]?.enabled === true &&
           effectiveProblems[row.id] === undefined &&
-          circuitBreakers[row.id]?.state === 'open',
+          circuitBreakers[row.id]?.state === 'open' &&
+          circuitBreakers[row.id]?.hasHealthyStandby !== true,
       )
   const hasOpenBreaker = openBreakerRows.length > 0
   const failoverRows = globalBypassAll
@@ -6191,6 +6254,7 @@ const EN = {
   breakerErrorRatePct: 'Error rate threshold (%)',
   breakerErrorRatePctHint: 'Trip breaker when sliding window error rate exceeds this percentage (default 50%).',
   breakerOpenTag: (sec: number) => `[Circuit Open (cooldown ${sec}s)]`,
+  breakerPrimaryOpenTag: (sec: number) => `[Primary Circuit Open (cooldown ${sec}s)]`,
   breakerHalfOpenTag: '[Half-Open (Probing)]',
   breakerAlertPrefix: 'Circuit Breaker Tripped',
   breakerAlertCountUnit: 'route(s) in open-circuit fast-fail cooldown',
@@ -6496,6 +6560,7 @@ const ZH = {
   breakerErrorRatePct: '错误率熔断阈值 (%)',
   breakerErrorRatePctHint: '样本达标且错误率超过该百分比时触发熔断（默认 50%）。',
   breakerOpenTag: (sec: number) => `[已熔断（冷却中 ${sec}s）]`,
+  breakerPrimaryOpenTag: (sec: number) => `[主节点已熔断（冷却中 ${sec}s）]`,
   breakerHalfOpenTag: '[半开探测中]',
   breakerAlertPrefix: '熔断保护触发',
   breakerAlertCountUnit: '个路由已熔断，冷却期内将快速失败',
