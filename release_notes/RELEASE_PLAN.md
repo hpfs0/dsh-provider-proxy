@@ -32,7 +32,7 @@
 | **v1.4.0** | High Availability & Failover | N26、N29、Schema v4、Failover 继承与 UI 修复 | minor：备份 v4 + HA 行为变化 | 见发布说明 | 见发布说明 |
 | **v1.4.1** | Audit & Security Fixes | #1、审查 7 项、#2 peer 范围 | patch：5xx 重试仅限幂等 | 见发布说明 | 2026-11-27（已发布） |
 | **v1.4.2** | Stability Fixes & Maintainability Refactor | 跨 realm Request、重试/流/心跳/搜索/UI 缺陷修复与模块化重构 | patch：Schema v4 不变 | 见发布说明 | 2026-11-30（已发布） |
-| **v1.5.0** | HA Part 2: Latency-Aware Routing & Circuit Breaker | N27、N28、N30（Schema v5、ARIA 治理与测试封顶） | minor：备份 v5 + 调度与熔断行为 | 见发布说明 | 见发布说明 |
+| **v1.5.0** | HA Part 2: Latency-Aware Routing & Circuit Breaker | N27、N28、N30（Schema v5、ARIA 治理与测试封顶） | minor：备份 v5 + 调度与熔断行为 | 见发布说明 | 2026-12-14（已发布） |
 
 版本号理由：
 
@@ -131,13 +131,21 @@
 - **发布提示**：npm 1.4.0 未发布，1.4.1 是 1.3.0 之后第一个 npm 版本；从 `main` 发布。
 - **行为变化**：502/503/504 重试仅限幂等请求。
 
-## 4.3 v1.4.2 — Stability Fixes & Maintainability Refactor（补丁，准备中）
+## 4.3 v1.4.2 — Stability Fixes & Maintainability Refactor（补丁，已发布）
 
 基于 `v1.4.1` 的稳定性缺陷修复与代码结构优化，详细范围与验收结果见 [RELEASE_NOTES_142.md](RELEASE_NOTES_142.md)。
 
 - **范围**：跨 realm `Request` 转发/重试、5xx 退避中断/流租约释放/非 Error 状态码、心跳与自检隔离/TLS 缓存键/关闭临时备用 dispatcher、搜索预设切换清冷却/直连结算、UI 草稿墓碑/并发回滚/零值与重置状态/预设密码显隐，以及 `schema-defaults.ts` / `client-helpers.ts` / 公共 UI 辅助抽离。
 - **冻结门禁**：`npm run verify` 582 用例全绿；`npm audit --omit=dev --audit-level=high` 0 漏洞；`npm pack --dry-run` 9 个文件。
 - **发布提示**：沿用 Schema v4，兼容 v1.4.0 / v1.4.1 平滑升级；从 `main` 发布。
+
+## 4.4 v1.5.0 — HA Part 2: Latency-Aware Routing & Circuit Breaker（已发布）
+
+基于 `v1.4.2` 的高可用下半版本，新增 N27 动态时延感知调度、N28 三态网络熔断器与 N30 备份 Schema v5，详细范围、行为变化与迁移说明见 [RELEASE_NOTES_150.md](RELEASE_NOTES_150.md)。
+
+- **范围**：EWMA RTT（α = 0.2）节点健康分、`priority` / `lowest-latency` / `round-robin` 调度策略、节点健康与延迟天梯榜、`Closed / Open / Half-Open` 熔断器与快速失败链、备份 `version: 5`（`poolRoutingPolicy` / `breaker`）及 ARIA/EN-ZH 治理。
+- **冻结门禁**：`npm run verify` 605 用例全绿；`npm audit --omit=dev --audit-level=high` 0 漏洞；`npm pack --dry-run` 9 个文件。
+- **发布提示**：Schema v5 备份不被 v1.4.x 及更早版本接受，降级前先导出 v4 兼容备份；从 `main` 发布。
 
 ---
 
@@ -220,3 +228,4 @@
 | 日期 | 变更 |
 | --- | --- |
 | 2026-11-09 | 初稿：27 项缺陷分入 v1.1.1 / v1.2.0 / v1.3.0，含条件补丁 v1.1.2 与 v1.3.1 窗口 |
+| 2026-12-14 | 标记 v1.4.2 / v1.5.0 已发布，补充 v1.5.0 发布范围与门禁记录 |

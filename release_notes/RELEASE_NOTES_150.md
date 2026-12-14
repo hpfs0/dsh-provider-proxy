@@ -20,11 +20,21 @@
   - 100% 向后兼容 0.8.0（无 `version`）/ v1 / v2 / v3 / v4 历史文件导入并按安全默认值补齐。
   - 补全天梯榜 `region` / `<th scope="col">`、策略按钮 `aria-pressed`、熔断参数 `aria-describedby` 与 EN/ZH 词典键一致性和术语隔离。
 
+### 维护
+
+- **移除陈旧的 `dsh-client-runtime` client inject 声明**：`@deepseek-ai/dsh-client-runtime` 自 `0.1.1-rc.2` 后已无发布版本，DSH `0.2.3` 的客户端模块图会安全跳过未知 inject。保留 `dsh-client-connection` 与 `dsh-client-ui-settings` 两个实际载体，插件 client 加载顺序与设置页注册不受影响。
+
 ### 行为变化（调度策略与熔断语义）
 
 - **调度策略影响主备选择顺序。** 当 `poolRoutingPolicy` 设为 `lowest-latency` 或 `round-robin` 且 `enableProxyFailover: true` 时，健康备用节点可直接参与正常流量分发（不会触发「故障切换接管」告警横幅）；仅在主节点连接失败或处于冷却/熔断期间切往备用节点时才计入接管告警。默认仍为 `priority`，既有配置行为完全不变。
 - **熔断开启期间跳过对坏节点的重试与建连。** 节点处于 `Open` 状态时，N29 重试与正常建连均不会触达该节点，直接快速失败并计为 `CIRCUIT_OPEN`（或在允许时转移至健康备用节点或直连降级）；手工连接自检成功可立即恢复健康记录。
 - **备份文件变为 `version: 5`。** 1.4.x 及更早版本会明确拒绝 v5 文件；如需降级回 1.4.x，请提前导出一份 v4 兼容备份。
+
+### 已知限制
+
+- **熔断与 EWMA 状态保存在宿主内存**：插件重载或 DSH 重启后，熔断器与节点时延统计会按未测量状态重新累积，不做跨进程持久化。
+- **备用节点仍不做主动可达性探测**：节点健康度由真实请求、连接自检与后台心跳共同驱动；`priority` 策略下备用节点仅在主节点连接失败或熔断冷却期间接管。
+- **v5 备份无法被 v1.4.x 及更早版本导入**：降级前请先导出一份 v4 兼容备份。
 
 ### 升级与迁移
 
@@ -34,5 +44,20 @@
 
 ### 验证与质量
 
-- `npm run verify`：完整 `typecheck`、`build` 与全部自动化测试通过（包含 `tests/latency-routing.test.ts`、`tests/circuit-breaker.test.ts`、`tests/backup.test.ts` 与 `tests/client.test.ts` 回归矩阵）。
-- `npm pack --dry-run`：仍为 **9 个文件**，无多余产物入包。
+- `npm run verify`：完整 `typecheck`、`build` 与 **605 个用例全绿**（0 失败），包含 `tests/latency-routing.test.ts`、`tests/circuit-breaker.test.ts`、`tests/backup.test.ts` 与 `tests/client.test.ts` 回归矩阵。
+- `npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org/`：0 漏洞（`undici`）。
+- `npm pack --dry-run`：**9 个文件**，包版本为 `1.5.0`，无多余产物入包。
+
+### 安装
+
+桌面版（先完整打开一次桌面版以初始化 profile，再完全退出）：
+
+```sh
+dsh plugin --profile desktop add dsh-provider-proxy
+```
+
+Web 版：
+
+```sh
+dsh plugin --profile web add dsh-provider-proxy
+```
