@@ -150,6 +150,22 @@ test('P3-f: success rate excludes stale and undated records', () => {
   assert.equal(metrics.averageMs, null)
 })
 
+test('P3-f: slight forward clock skew from Host does not drop metrics in browser window', () => {
+  const metrics = calculateObservabilityMetrics({
+    now: NOW,
+    lastUse: {
+      hostAheadFail: { ok: false, at: NOW + 30_000, ms: 120 },
+    },
+    heartbeat: {
+      hostAheadOk: { status: 'healthy', lastCheckAt: NOW + 15_000, latencyMs: 80 },
+    },
+  })
+  assert.equal(metrics.total, 2)
+  assert.equal(metrics.successes, 1)
+  assert.equal(metrics.rate, 50)
+  assert.equal(metrics.averageMs, 100)
+})
+
 test('P3-f: self-check results count as success probes inside the same window', () => {
   const metrics = calculateObservabilityMetrics({
     now: NOW,

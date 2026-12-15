@@ -40,12 +40,10 @@ export interface ConfiguredRouteLike {
 const OBSERVABILITY_WINDOW_MS = 24 * 60 * 60 * 1000
 
 function inObservabilityWindow(at: number | undefined, now: number): boolean {
-  return (
-    typeof at === 'number' &&
-    Number.isFinite(at) &&
-    at >= now - OBSERVABILITY_WINDOW_MS &&
-    at <= now
-  )
+  // Host timestamps (`lastUse.at`, `heartbeat.lastCheckAt`) may sit slightly ahead of
+  // the browser's `Date.now()` under cross-machine clock skew, so only the trailing
+  // 24-hour cutoff is enforced.
+  return typeof at === 'number' && Number.isFinite(at) && at >= now - OBSERVABILITY_WINDOW_MS
 }
 
 function isPositiveLatency(ms: unknown): ms is number {
