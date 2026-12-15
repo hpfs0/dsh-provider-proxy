@@ -508,3 +508,24 @@ test('N27 fix: shared primary across different standby pools maintains isolated 
     await origin.close()
   }
 })
+
+test('N27 fix: lowest-latency deprioritizes measured node with consecutiveFailures and deleteStats prunes removed origin', () => {
+  const tracker = createLatencyTracker()
+  tracker.recordSuccess('fast-failing', 40)
+  tracker.recordFailure('fast-failing')
+  tracker.recordFailure('fast-failing')
+  tracker.recordSuccess('healthy-steady', 120)
+
+  const ordered = tracker.selectCandidates('lowest-latency', 'pool', [
+    { nodeKey: 'fast-failing', isHealthy: true, id: 'fast-failing' },
+    { nodeKey: 'healthy-steady', isHealthy: true, id: 'healthy-steady' },
+  ])
+  assert.deepEqual(
+    ordered.map(n => n.id),
+    ['healthy-steady', 'fast-failing'],
+    'measured node accumulating consecutive failures yields to steady healthy node',
+  )
+
+  tracker.deleteStats('fast-failing')
+  assert.equal(tracker.snapshot('fast-failing'), undefined, 'deleteStats removes stale node entry')
+})

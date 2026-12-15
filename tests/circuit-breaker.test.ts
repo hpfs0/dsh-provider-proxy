@@ -728,3 +728,72 @@ test('N28 fix: own-route breaker override applies and partial preset breaker inh
     await origin.close()
   }
 })
+
+test('N28 fix: 502 tripping breaker on final retry or retryAttempts 0 fails over to healthy standby', async () => {
+  const origin = await startOriginServer()
+  const proxy502 = createServer((_req, res) => {
+    res.writeHead(502, { 'content-type': 'text/plain' })
+    res.end('bad gateway')
+  })
+  await new Promise<void>(resolve => proxy502.listen(0, '127.0.0.1', () => resolve()))
+  const { port: port502 } = proxy502.address() as { port: number }
+
+  const standbyProxy = await startHealthyProxy('standby-ok')
+  const router = acquireFetchRouter()
+  const agent502 = new ProxyAgent({ uri: `http://127.0.0.1:${port502}` })
+  const agentStandby = new ProxyAgent({ uri: `http://127.0.0.1:${standbyProxy.port}` })
+
+  try {
+    // 1. retryAttempts=1, threshold=2: 1st attempt 502 (count=1), retry attempt 502 (count=2 -> open) -> fails over to standby!
+    const breaker502 = createCircuitBreakerRegistry()
+    let settled502Meta: any
+    const res1 = (await router.run(
+      {
+        dispatcher: agent502,
+        enableProxyFailover: true,
+        retryAttempts: 1,
+        retryBackoffBaseMs: 1,
+        primaryNodeKey: 'node-502',
+        circuitBreaker: breaker502,
+        breakerConfig: { threshold: 2, cooldownMs: 30_000, sampleSize: 6, errorRatePct: 50 },
+        standbyDispatchers: [{ profileId: 'standby-ok', dispatcher: agentStandby, nodeKey: 'node-ok' }],
+        onSettle: (_ok, _detail, meta) => {
+          settled502Meta = meta
+        },
+      },
+      () => fetch(origin.url, { method: 'GET' }),
+    )) as Response
+    assert.equal(res1.status, 200)
+    assert.equal(breaker502.peekState('node-502'), 'open')
+    assert.equal(settled502Meta?.failoverProfileId, 'standby-ok')
+
+    // 2. retryAttempts=0, threshold=1: single 502 on idempotent GET trips breaker and fails over immediately
+    const breakerNoRetry = createCircuitBreakerRegistry()
+    let settledNoRetryMeta: any
+    const res2 = (await router.run(
+      {
+        dispatcher: agent502,
+        enableProxyFailover: true,
+        retryAttempts: 0,
+        primaryNodeKey: 'node-502-noretry',
+        circuitBreaker: breakerNoRetry,
+        breakerConfig: { threshold: 1, cooldownMs: 30_000, sampleSize: 6, errorRatePct: 50 },
+        standbyDispatchers: [{ profileId: 'standby-ok', dispatcher: agentStandby, nodeKey: 'node-ok' }],
+        onSettle: (_ok, _detail, meta) => {
+          settledNoRetryMeta = meta
+        },
+      },
+      () => fetch(origin.url, { method: 'GET' }),
+    )) as Response
+    assert.equal(res2.status, 200)
+    assert.equal(breakerNoRetry.peekState('node-502-noretry'), 'open')
+    assert.equal(settledNoRetryMeta?.failoverProfileId, 'standby-ok')
+  } finally {
+    await agent502.close()
+    await agentStandby.close()
+    router.release()
+    await new Promise<void>(resolve => proxy502.close(() => resolve()))
+    await standbyProxy.close()
+    await origin.close()
+  }
+})

@@ -658,11 +658,32 @@ function installSharedRouter(): RouterState {
                 breaker.recordSuccess(candidate.nodeKey, candidate.breakerConfig)
               } else {
                 tracker.recordFailure(candidate.nodeKey, Date.now(), true)
-                breaker.recordFailure(
+                const snap = breaker.recordFailure(
                   candidate.nodeKey,
                   candidate.breakerConfig,
                   `HTTP_${response.status}`,
                 )
+                if (snap.state === 'open') {
+                  if (candidate.kind === 'primary') {
+                    setPrimaryFailed()
+                    primaryFailedThisCall = true
+                  }
+                  const safeToFailover =
+                    canReplayRequest(input, init) &&
+                    (response.status === 407 || isIdempotentRequest(input, init))
+                  const hasRemainingCandidate =
+                    safeToFailover &&
+                    candidates
+                      .slice(i + 1)
+                      .some(c => breaker.peekState(c.nodeKey, c.breakerConfig) !== 'open')
+                  if (hasRemainingCandidate) {
+                    try {
+                      await response.body?.cancel?.()
+                    } catch {}
+                    lastError = new CircuitBreakerOpenError(candidate.nodeKey, snap.cooldownRemainingMs)
+                    break
+                  }
+                }
               }
               if (candidate.kind === 'primary') {
                 if (responseOk) setPrimaryRecovered()
@@ -748,7 +769,10 @@ function installSharedRouter(): RouterState {
       void promise
         .then(
           (response: any) => {
-            const ok = typeof response?.status === 'number' ? response.status < 500 : true
+            const ok =
+              typeof response?.status === 'number'
+                ? response.status < 500 && response.status !== 407
+                : true
             settle(ok, response, {
               fallback: isFallback,
               failoverProfileId,

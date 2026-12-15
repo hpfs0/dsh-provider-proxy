@@ -1558,9 +1558,21 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     } else {
       collectOrigins(searchDedicated, originsKeptUnchanged)
     }
+    const originsInConfig = new Set<string>()
+    for (const entry of current.values()) collectOrigins(entry, originsInConfig)
+    collectOrigins(searchDedicated, originsInConfig)
+    const defaultOrigin = endpointDisplayOrigin(defaultProxy)
+    if (defaultOrigin !== undefined) originsInConfig.add(defaultOrigin)
+    for (const preset of Object.values(profiles)) {
+      const origin = endpointDisplayOrigin(preset)
+      if (origin !== undefined) originsInConfig.add(origin)
+    }
     for (const origin of originsToMaybeReset) {
       if (!originsKeptUnchanged.has(origin)) {
         circuitBreaker.reset(origin)
+        if (!originsInConfig.has(origin)) {
+          latencyTracker.deleteStats(origin)
+        }
       }
     }
     if (previousSearch !== undefined) {

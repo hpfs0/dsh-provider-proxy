@@ -37,6 +37,7 @@ export interface LatencyTracker {
   recordFailure(nodeKey: string, now?: number, countHit?: boolean): NodeLatencyStats
   recordHit(nodeKey: string): void
   resetHits(): void
+  deleteStats(nodeKey: string): void
   snapshot(nodeKey: string): NodeLatencyStats | undefined
   allSnapshots(): NodeLatencyStats[]
   selectCandidates<T extends SelectableNode>(
@@ -143,6 +144,10 @@ export function createLatencyTracker(): LatencyTracker {
       }
     },
 
+    deleteStats(nodeKey) {
+      statsMap.delete(nodeKey)
+    },
+
     snapshot(nodeKey) {
       const entry = statsMap.get(nodeKey)
       return entry ? { ...entry } : undefined
@@ -193,6 +198,9 @@ export function createLatencyTracker(): LatencyTracker {
             }
             return a.idx - b.idx
           }
+          const aScore = a.ewmaMs! + a.consecutiveFailures * 500
+          const bScore = b.ewmaMs! + b.consecutiveFailures * 500
+          if (aScore !== bScore) return aScore - bScore
           if (a.ewmaMs !== b.ewmaMs) return a.ewmaMs! - b.ewmaMs!
           return a.idx - b.idx
         })
