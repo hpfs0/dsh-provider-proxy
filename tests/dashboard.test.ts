@@ -139,6 +139,7 @@ test('P3-f: success rate excludes stale and undated records', () => {
       boundaryFail: { ok: false, at: NOW - 24 * HOUR },
       staleOk: { ok: true, at: NOW - 24 * HOUR - 1 },
       undatedOk: { ok: true },
+      directOk: { ok: true, direct: true, at: NOW - HOUR, ms: 5 },
       unfinished: { startedAt: NOW - HOUR },
     },
   })
@@ -146,6 +147,7 @@ test('P3-f: success rate excludes stale and undated records', () => {
   assert.equal(metrics.total, 2)
   assert.equal(metrics.rate, 50)
   assert.equal(metrics.formatted, '50% 成功')
+  assert.equal(metrics.averageMs, null)
 })
 
 test('P3-f: self-check results count as success probes inside the same window', () => {

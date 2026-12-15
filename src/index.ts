@@ -443,6 +443,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       failoverProfileId?: string
       selectedProfileId?: string
       retries?: number
+      direct?: boolean
     }
   >()
   const bump = (provider: string, token: number | undefined): void => {
@@ -455,7 +456,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
   const settle = (provider: string, token: number | undefined) => (
     ok: boolean,
     detail: unknown,
-    meta?: { fallback?: boolean; failoverProfileId?: string; selectedProfileId?: string; retries?: number },
+    meta?: { fallback?: boolean; failoverProfileId?: string; selectedProfileId?: string; retries?: number; direct?: boolean },
   ): void => {
     if (routeStates.get(provider)?.token !== token) return
     const previous = lastUse.get(provider)
@@ -486,8 +487,9 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         ...(meta?.fallback ? { fallback: true } : {}),
         ...(meta?.selectedProfileId ? { selectedProfileId: meta.selectedProfileId } : {}),
         ...(meta?.retries ? { retries: meta.retries } : {}),
+        ...(meta?.direct ? { direct: true } : {}),
       })
-      if (ok && !meta?.selectedProfileId && !meta?.failoverProfileId && !meta?.fallback) {
+      if (ok && !meta?.direct && !meta?.selectedProfileId && !meta?.failoverProfileId && !meta?.fallback) {
         const hb = heartbeatStates.get(provider)
         if (hb !== undefined) {
           heartbeatStates.set(provider, {
@@ -1998,12 +2000,12 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         const ok = typeof status === 'number' ? status < 500 : true
         if (!ok) searchCounters.failed += 1
         searchLast = { lastAt: startedAt, ok, code: ok ? String(status ?? '') : String(status ?? 'ERROR') }
-        settle(WEB_SEARCH_KEY, token)(ok, response, {})
+        settle(WEB_SEARCH_KEY, token)(ok, response, { direct: true })
       }
       const recordDirectSearchError = (error: unknown): void => {
         searchCounters.failed += 1
         searchLast = { lastAt: startedAt, ok: false, code: failureCodeOf(error) }
-        settle(WEB_SEARCH_KEY, token)(false, error, {})
+        settle(WEB_SEARCH_KEY, token)(false, error, { direct: true })
       }
 
       if (plan.kind === 'direct') {
@@ -2024,7 +2026,11 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       if (route === undefined) {
         searchCounters.direct += 1
         touchSearchCard()
-        return original.call(this, request, signal)
+        const fallbackDirect = Promise.resolve().then(() =>
+          original.call(this, request, signal),
+        ) as Promise<unknown>
+        void fallbackDirect.then(recordDirectSearchResult, recordDirectSearchError)
+        return fallbackDirect
       }
       const release = claimRouteDispatchers(route)
       // A `run` scope has no stream iterator that could release its claim when

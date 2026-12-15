@@ -354,3 +354,74 @@ test('search bypassed to direct inside card scope updates searchLast ok/code ins
     await new Promise<void>(resolve => targetServer.close(() => resolve()))
   }
 })
+
+test('direct web.search does not heal web-search heartbeat state and marks lastUse direct', async () => {
+  const { createServer } = await import('node:http')
+  const targetServer = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{"sources":["direct-ok"]}')
+  })
+  await new Promise<void>(resolve => targetServer.listen(0, '127.0.0.1', () => resolve()))
+  const targetPort = (targetServer.address() as any).port
+
+  class DirectWeb {
+    async search() {
+      const res = await fetch(`http://127.0.0.1:${targetPort}/search`)
+      return { status: res.status, data: await res.json() }
+    }
+  }
+
+  try {
+    const routes = new Map<string, any>()
+    const web = asServiceProxy(new DirectWeb())
+    const ctx: any = {
+      on: () => () => {},
+      effect: () => () => {},
+      logger: { info() {}, error() {}, warn() {} },
+      inject: (services: string[], cb: any) => {
+        if (services.includes('web')) cb({ web, effect: ctx.effect })
+        if (services.includes('webServer')) {
+          cb({ webServer: { register: (r: any) => routes.set(r.path, r) } })
+        }
+        return () => {}
+      },
+      llm: { listProviders: () => [], listConfigurableProviders: () => [] },
+    }
+    const config: any = {
+      bypassAll: true,
+      searchProxyStrategy: 'direct',
+      providers: {
+        get: () => ({
+          'web-search': { enabled: true, protocol: 'http', host: '127.0.0.1', port: 1 },
+        }),
+      },
+    }
+    apply(ctx, config)
+    await settle()
+
+    // Simulate an unreachable proxy heartbeat recorded earlier for web-search.
+    ctx.providerProxyState.setHeartbeatState('web-search', {
+      status: 'unreachable',
+      fails: 3,
+      error: 'ECONNREFUSED',
+      lastCheckAt: Date.now(),
+    })
+
+    const outcome = await web.search()
+    assert.equal(outcome.status, 200)
+    await settle()
+
+    const providersRoute = routes.get('/dsh-provider-proxy/providers')
+    let providersJson = ''
+    providersRoute.handler(
+      {},
+      { writeHead() {}, end(text: string) { providersJson = text } },
+    )
+    const body = JSON.parse(providersJson)
+    assert.equal(body.lastUse['web-search']?.direct, true)
+    assert.equal(body.heartbeat['web-search']?.status, 'unreachable')
+    assert.equal(body.heartbeat['web-search']?.fails, 3)
+  } finally {
+    await new Promise<void>(resolve => targetServer.close(() => resolve()))
+  }
+})

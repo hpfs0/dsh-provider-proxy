@@ -9,6 +9,7 @@ export interface LastUseLike {
   ok?: boolean
   code?: string
   fallback?: boolean
+  direct?: boolean
 }
 
 export interface TestResultLike {
@@ -97,7 +98,7 @@ export function calculateObservabilityMetrics(
   }
 
   for (const entry of Object.values(input.lastUse ?? {})) {
-    if (!entry || !inObservabilityWindow(entry.at, now)) continue
+    if (!entry || entry.direct === true || !inObservabilityWindow(entry.at, now)) continue
     if (typeof entry.ok === 'boolean') {
       total += 1
       if (entry.ok) successes += 1
