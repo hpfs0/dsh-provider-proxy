@@ -358,6 +358,14 @@ const CATALOG_REFRESH_MS = 10_000
 let catalogPoll: ReturnType<typeof setInterval> | undefined
 let catalogTouchedAt = 0
 
+function stopCatalogPolling(): void {
+  if (catalogPoll !== undefined) {
+    clearInterval(catalogPoll)
+    catalogPoll = undefined
+  }
+  catalogueSetter = undefined
+}
+
 function touchCatalogPolling(): void {
   catalogTouchedAt = Date.now()
   if (catalogPoll !== undefined) return
@@ -1368,6 +1376,12 @@ function renderPage(ctx: any): unknown {
   // Keeps the catalogue (rows, hit counts, rejected routes) current while the
   // page is open; see the function's own notes for the staleness handling.
   touchCatalogPolling()
+  if (typeof React.useEffect === 'function') {
+    React.useEffect(() => {
+      touchCatalogPolling()
+      return () => stopCatalogPolling()
+    }, [])
+  }
 
   const published = state.rows ?? []
   const publishedRows = state.publishedRows ?? []
@@ -1548,6 +1562,7 @@ function renderPage(ctx: any): unknown {
   // rebuilt. The draft makes the control respond immediately, then reconciles
   // with the store so a refused write is visible rather than silently lost.
   const [draft, setDraft] = (React.useState ?? ((v: any) => [v, () => {}]))({})
+  const mergedConfigured = overlayDrafts(configured, draft)
   const edit = (id: string, field: string, value: unknown) =>
     setDraft((current: any) => ({ ...current, [id]: { ...current[id], [field]: value } }))
 
@@ -1894,7 +1909,7 @@ function renderPage(ctx: any): unknown {
   /** Cards whose effective endpoint comes from the shared default. */
   const inheritingIds = (): string[] =>
     rows
-      .filter(row => view({ ...configured[row.id], ...draft[row.id] }).useDefault === true)
+      .filter(row => effectiveConfigured[row.id]?.useDefault === true)
       .map(row => row.id)
 
   /**
@@ -2398,6 +2413,38 @@ function renderPage(ctx: any): unknown {
     if (storedProfiles[name] === undefined && profileDraft[name] === undefined) return undefined
     return profileView({ ...storedProfiles[name], ...profileDraft[name] })
   }
+  // Precompute merged route views, endpoint states and problem messages ONCE per
+  // render (after `profileValueOf` and `defaultView` are initialized) so the
+  // filter toolbar, card list and dashboard share the exact result.
+  const rowRouteState = new Map<
+    string,
+    {
+      route: RouteValue
+      endpointState: ReturnType<typeof cardEndpoint>
+      problemText: string | undefined
+      routeState: 'proxied' | 'direct' | 'rejected'
+    }
+  >()
+  const effectiveConfigured: Record<string, RouteValue> = {}
+  const effectiveProblems: Record<string, string | undefined> = { ...problems }
+  for (const row of rows) {
+    const route = view(mergedConfigured[row.id])
+    effectiveConfigured[row.id] = route
+    const endpointState = cardEndpoint(route)
+    const recorded = problems[row.id]
+    const problemText =
+      recorded !== undefined
+        ? recorded
+        : route.enabled
+          ? cardProblemText(endpointState)
+          : undefined
+    if (route.enabled && problemText !== undefined && !effectiveProblems[row.id]) {
+      effectiveProblems[row.id] = problemText
+    }
+    const routeState: 'proxied' | 'direct' | 'rejected' =
+      route.enabled && problemText !== undefined ? 'rejected' : route.enabled ? 'proxied' : 'direct'
+    rowRouteState.set(row.id, { route, endpointState, problemText, routeState })
+  }
   const failoverProfileProblem = (id: string): string | undefined => {
     const profile = profileValueOf(id)
     if (profile === undefined) return t.failoverMissing
@@ -2873,7 +2920,7 @@ function renderPage(ctx: any): unknown {
   /** One preset control: draft first, then a debounced write to its own key. */
   const bindProfile = (name: string, field: string) => (value: unknown) => {
     editProfile(name, field, value)
-    invalidateTests(routesBoundTo(overlayDrafts(configured, draft), name))
+    invalidateTests(routesBoundTo(mergedConfigured, name))
     save(
       `\u0000profile\u0000${name}\u0000${field}`,
       ['proxyProfiles', name, field],
@@ -2900,7 +2947,7 @@ function renderPage(ctx: any): unknown {
       ...current,
       [name]: { ...current[name], ...parts },
     }))
-    const bound = routesBoundTo(overlayDrafts(configured, draft), name)
+    const bound = routesBoundTo(mergedConfigured, name)
     invalidateTests(bound)
     saveMany(
       `\u0000profile\u0000${name}\u0000*paste`,
@@ -3557,7 +3604,7 @@ function renderPage(ctx: any): unknown {
       `${DEFAULT_PROFILE_LABEL} — ${endpointSummary(defaultView)}`,
     ),
     ...profileEntries.map(entry => {
-      const bound = routesBoundTo(overlayDrafts(configured, draft), entry.name)
+      const bound = routesBoundTo(mergedConfigured, entry.name)
       const why = defaultProxyProblem(entry.value)
       return h(
         'div',
@@ -4543,35 +4590,28 @@ function renderPage(ctx: any): unknown {
   ],
   })
 
-  const routeStateOf = (row: ProviderRow): 'proxied' | 'direct' | 'rejected' => {
-    const route = view({ ...configured[row.id], ...draft[row.id] })
-    const recorded = problems[row.id]
-    const state = cardEndpoint(route)
-    const problemText = recorded !== undefined
-      ? recorded
-      : route.enabled
-        ? cardProblemText(state)
-        : undefined
-    if (route.enabled && problemText !== undefined) return 'rejected'
-    if (route.enabled) return 'proxied'
-    return 'direct'
-  }
-
   const query = filter.trim().toLowerCase()
-  const matchedKeywordRows =
-    query.length === 0
-      ? rows
-      : rows.filter(row => `${row.id} ${row.name}`.toLowerCase().includes(query))
-
-  const countActive = matchedKeywordRows.filter(r => routeStateOf(r) === 'proxied').length
-  const countDirect = matchedKeywordRows.filter(r => routeStateOf(r) === 'direct').length
-  const countRejected = matchedKeywordRows.filter(r => routeStateOf(r) === 'rejected').length
-  const batchIds = matchedKeywordRows.filter(r => routeStateOf(r) === 'proxied').map(r => r.id)
-
-  const shown = matchedKeywordRows.filter(row => {
-    if (statusFilter === 'all') return true
-    return routeStateOf(row) === statusFilter
-  })
+  let countActive = 0
+  let countDirect = 0
+  let countRejected = 0
+  const batchIds: string[] = []
+  const shown: ProviderRow[] = []
+  for (const row of rows) {
+    if (query.length > 0 && !`${row.id} ${row.name}`.toLowerCase().includes(query)) continue
+    const rs = rowRouteState.get(row.id)!.routeState
+    if (rs === 'proxied') {
+      countActive += 1
+      batchIds.push(row.id)
+    } else if (rs === 'direct') {
+      countDirect += 1
+    } else {
+      countRejected += 1
+    }
+    if (statusFilter === 'all' || rs === statusFilter) {
+      shown.push(row)
+    }
+  }
+  const matchedCount = countActive + countDirect + countRejected
 
   /**
    * The list toolbar: status chips, search, bulk test and the view switch.
@@ -4590,7 +4630,7 @@ function renderPage(ctx: any): unknown {
             'div',
             { className: styles.chipRow, style: S.chipRow, key: 'status-chips' },
             ([
-              { id: 'all', label: `${t.filterStatusAll} (${matchedKeywordRows.length})` },
+              { id: 'all', label: `${t.filterStatusAll} (${matchedCount})` },
               { id: 'proxied', label: `${t.filterStatusProxied} (${countActive})` },
               { id: 'direct', label: `${t.filterStatusDirect} (${countDirect})` },
               { id: 'rejected', label: `${t.filterStatusRejected} (${countRejected})` },
@@ -4760,7 +4800,8 @@ function renderPage(ctx: any): unknown {
       ]
     : shown.map(row => {
         // The MERGED value, so a just-typed value shows immediately.
-        const route = view({ ...configured[row.id], ...draft[row.id] })
+        const computed = rowRouteState.get(row.id)!
+        const route = computed.route
         // The endpoint controls are editable whether or not the route is on: the
         // point of the self-check below is to verify a setting BEFORE switching
         // it on, which is impossible if the fields can only be typed into while
@@ -4801,7 +4842,7 @@ function renderPage(ctx: any): unknown {
         const hostTemplate = providerHostTemplate(row.id)
         const useDefault = route.useDefault === true
         const boundProfile = route.profileId.trim()
-        const endpointState = cardEndpoint(route)
+        const endpointState = computed.endpointState
         // Whether this card has an endpoint worth checking: an inheriting card
         // depends on the shared default being configured, an own-endpoint card on
         // its host and port being complete. Mirrors the Host's own build gate.
@@ -4811,11 +4852,7 @@ function renderPage(ctx: any): unknown {
         // construction); until the next catalogue poll, the shared predicate can
         // already prove the common endpoint mistakes. An unused route is never
         // "rejected" — it has not asked for anything yet.
-        const problemText = ((): string | undefined => {
-          const recorded = problems[row.id]
-          if (recorded !== undefined) return recorded
-          return route.enabled ? cardProblemText(endpointState) : undefined
-        })()
+        const problemText = computed.problemText
         const rejected = route.enabled && problemText !== undefined
         // Built once and either rendered (this route carries its own address) or
         // replaced by a one-line note (it inherits the shared default), so a card
@@ -5408,18 +5445,6 @@ function renderPage(ctx: any): unknown {
       })
   body.unshift(...missingCards)
 
-  const effectiveConfigured = Object.fromEntries(
-    rows.map(row => [row.id, view({ ...configured[row.id], ...draft[row.id] })]),
-  )
-  const effectiveProblems: Record<string, string | undefined> = { ...problems }
-  for (const row of rows) {
-    const route = effectiveConfigured[row.id]
-    if (route?.enabled && !effectiveProblems[row.id]) {
-      const state = cardEndpoint(route)
-      const err = cardProblemText(state)
-      if (err) effectiveProblems[row.id] = err
-    }
-  }
   const coverage = calculateCoverage(rows, effectiveConfigured, effectiveProblems, isZh)
   // Heartbeat is strictly opt-in. Turning it off stops the probes but deliberately
   // keeps the recorded history, so without this gate the red banner and badges would

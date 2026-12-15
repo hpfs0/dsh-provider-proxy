@@ -9699,3 +9699,64 @@ test('DSH 0.3.0-rc.2 compat: ConfigForm.mutate returning false triggers error ba
     restore()
   }
 })
+
+test('unmounting settings page clears catalogPoll interval and releases catalogueSetter closure', async () => {
+  let resolveFetch!: (value: any) => void
+  const deferredFetch = async () =>
+    new Promise(resolve => {
+      resolveFetch = resolve
+    })
+  const origSetInterval = globalThis.setInterval
+  const origClearInterval = globalThis.clearInterval
+  let activeIntervals = 0
+  let clearedIntervals = 0
+  globalThis.setInterval = ((...args: any[]) => {
+    activeIntervals += 1
+    return (origSetInterval as any)(...args)
+  }) as any
+  globalThis.clearInterval = ((id: any) => {
+    clearedIntervals += 1
+    return origClearInterval(id)
+  }) as any
+
+  const cleanups: Array<() => void> = []
+  let mounted = false
+  ;(React as any).useEffect = (effectFn: () => (() => void) | void) => {
+    if (!mounted) {
+      mounted = true
+      const cleanup = effectFn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    }
+  }
+
+  const { mod, restore } = loadBundle(deferredFetch)
+  try {
+    const harness = mountPlugin(mod, { value: { providers: {} } })
+    let updates = 0
+    const prevOnUpdate = React.onUpdate
+    renderPage(mod, harness)
+    React.onUpdate = () => {
+      updates += 1
+    }
+    assert.equal(activeIntervals, 1, 'catalog polling starts on mount')
+
+    // Simulate panel unmount via React useEffect cleanup.
+    for (const cleanup of cleanups) cleanup()
+    assert.equal(clearedIntervals, 1, 'catalog polling interval is cleared immediately on unmount')
+
+    // Late catalog resolution after unmount must hit cleared no-op setter instead of updating state.
+    resolveFetch({
+      ok: true,
+      status: 200,
+      json: async () => ({ providers: [{ id: 'openai', name: 'OpenAI', live: true }] }),
+    })
+    await settle()
+    assert.equal(updates, 0, 'unmounted component setter is released and never fires late setState')
+    React.onUpdate = prevOnUpdate
+  } finally {
+    delete (React as any).useEffect
+    globalThis.setInterval = origSetInterval
+    globalThis.clearInterval = origClearInterval
+    restore()
+  }
+})
