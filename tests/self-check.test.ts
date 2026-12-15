@@ -1292,7 +1292,7 @@ test('an in-flight check from a replaced route cannot populate the new route cac
   }
 })
 
-test('temporary self-check closes standby dispatchers built for failover routes', async () => {
+test('temporary self-check skips building standby dispatchers and closes the primary dispatcher', async () => {
   const proxy = await startEchoProxy()
   const originalClose = ProxyAgent.prototype.close
   const closedAgents = new Set<unknown>()
@@ -1323,7 +1323,11 @@ test('temporary self-check closes standby dispatchers built for failover routes'
     })
     const res = await selfCheck(routes, { provider: 'p' })
     assert.equal(res.body.ok, true)
-    assert.equal(closedAgents.size, 2, 'both temporary primary and standby dispatchers must be closed')
+    assert.equal(
+      closedAgents.size,
+      1,
+      'temporary self-check builds and closes only the primary dispatcher',
+    )
   } finally {
     ;(ProxyAgent.prototype as any).close = originalClose
     await proxy.close()

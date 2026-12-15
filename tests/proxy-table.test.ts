@@ -1249,3 +1249,31 @@ test('editing a standby preset changes routeFingerprint and clears stale state o
   for (const fn of disposers) await fn()
 })
 
+test('buildRouteEntry skips standby dispatchers when includeStandbyDispatchers is false', async () => {
+  const built = buildRouteEntry(
+    'openai',
+    {
+      enabled: false,
+      protocol: 'http',
+      host: '127.0.0.1',
+      port: 7890,
+      enableProxyFailover: true,
+      backupProfileIds: ['standby-1'],
+    },
+    {
+      defaultProxy: normalizeDefaultProxy(undefined),
+      profiles: {
+        'standby-1': { protocol: 'http', host: '127.0.0.1', port: 9101 },
+      },
+      requireEnabled: false,
+      localDirect: true,
+      includeStandbyDispatchers: false,
+    },
+  )
+  assert.equal(built.ok, true)
+  if (built.ok) {
+    assert.deepEqual(built.entry.standbyDispatchers, [])
+    await built.entry.dispatcher.close()
+  }
+})
+

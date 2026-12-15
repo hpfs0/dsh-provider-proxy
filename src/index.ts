@@ -1111,6 +1111,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       requireEnabled: false,
       localDirect: plainLocalDirect(config),
       bypassAll: plainBypassAll(config),
+      includeStandbyDispatchers: false,
     }
     /**
      * Whether the table's route belongs to an OLDER configuration.

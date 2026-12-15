@@ -372,6 +372,8 @@ export interface RouteBuildOptions {
   /** Whether loopback/private targets are sent direct; see {@link buildDecide}. */
   localDirect: boolean
   bypassAll?: boolean
+  /** Whether to instantiate failover standby dispatchers; defaults to true. */
+  includeStandbyDispatchers?: boolean
 }
 
 /**
@@ -492,7 +494,11 @@ export function buildRouteEntry(
   }
 
   const standbyDispatchers: StandbyRouteEntry[] = []
-  if (route.enableProxyFailover && Array.isArray(route.backupProfileIds)) {
+  if (
+    options.includeStandbyDispatchers !== false &&
+    route.enableProxyFailover &&
+    Array.isArray(route.backupProfileIds)
+  ) {
     const currentBindingId = resolved.binding.kind === 'profile' ? resolved.binding.profileId : undefined
     // `normalizeRoute` already dedupes; this second guard keeps a directly
     // constructed RouteBuildInput from creating two dispatchers for one preset.
