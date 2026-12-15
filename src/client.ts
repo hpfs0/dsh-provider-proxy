@@ -418,6 +418,14 @@ function scheduleWrite(key: string, run: () => Promise<void>): void {
   pendingWrites.set(key, entry)
 }
 
+/** Discard queued debounced writes (e.g. before a full-config backup restore). */
+function cancelPendingWrites(): void {
+  for (const pending of pendingWrites.values()) {
+    if (pending.timer !== undefined) clearTimeout(pending.timer)
+  }
+  pendingWrites.clear()
+}
+
 /**
  * A self-check result belongs to the configuration it was measured against.
  * Every relevant edit bumps this counter; a response that started under an older
@@ -3933,6 +3941,7 @@ function renderPage(ctx: any): unknown {
       `${t.backupConfirm}${counts.providers}${t.backupConfirmProviders}${counts.profiles}${t.backupConfirmProfiles}${t.backupConfirmSettings}`,
     )
     if (confirmed !== true) return
+    cancelPendingWrites()
     try {
       await enqueueWrite(() => writeConfig(ctx, backupOps(parsed.document)))
       setSaveError(undefined)
@@ -4404,10 +4413,11 @@ function renderPage(ctx: any): unknown {
               }
             },
             onBlur: (event: any) => {
+              const touched = breakerInputDraft.threshold !== undefined
               const raw = String(event.target.value ?? '')
               const parsed = Number.parseInt(raw, 10)
               setBreakerInputDraft((curr: any) => ({ ...curr, threshold: undefined }))
-              if (raw.trim() !== '' && Number.isInteger(parsed)) {
+              if (touched && raw.trim() !== '' && Number.isInteger(parsed)) {
                 const clamped = Math.max(1, Math.min(50, parsed))
                 if (clamped !== globalBreaker.threshold) {
                   bindGlobal('breaker')({ ...globalBreaker, threshold: clamped })
@@ -4439,10 +4449,11 @@ function renderPage(ctx: any): unknown {
               }
             },
             onBlur: (event: any) => {
+              const touched = breakerInputDraft.cooldownSec !== undefined
               const raw = String(event.target.value ?? '')
               const parsed = Number.parseInt(raw, 10)
               setBreakerInputDraft((curr: any) => ({ ...curr, cooldownSec: undefined }))
-              if (raw.trim() !== '' && Number.isInteger(parsed)) {
+              if (touched && raw.trim() !== '' && Number.isInteger(parsed)) {
                 const clampedMs = Math.max(1, Math.min(600, parsed)) * 1000
                 if (clampedMs !== globalBreaker.cooldownMs) {
                   bindGlobal('breaker')({ ...globalBreaker, cooldownMs: clampedMs })
@@ -4474,10 +4485,11 @@ function renderPage(ctx: any): unknown {
               }
             },
             onBlur: (event: any) => {
+              const touched = breakerInputDraft.sampleSize !== undefined
               const raw = String(event.target.value ?? '')
               const parsed = Number.parseInt(raw, 10)
               setBreakerInputDraft((curr: any) => ({ ...curr, sampleSize: undefined }))
-              if (raw.trim() !== '' && Number.isInteger(parsed)) {
+              if (touched && raw.trim() !== '' && Number.isInteger(parsed)) {
                 const clamped = Math.max(1, Math.min(100, parsed))
                 if (clamped !== globalBreaker.sampleSize) {
                   bindGlobal('breaker')({ ...globalBreaker, sampleSize: clamped })
@@ -4495,7 +4507,7 @@ function renderPage(ctx: any): unknown {
             className: styles.input,
             style: S.input,
             type: 'number',
-            min: 1,
+            min: 0,
             max: 100,
             value: breakerInputDraft.errorRatePct ?? globalBreaker.errorRatePct,
             'aria-label': t.breakerErrorRatePct,
@@ -4504,16 +4516,17 @@ function renderPage(ctx: any): unknown {
               const raw = String(event.target.value ?? '')
               setBreakerInputDraft((curr: any) => ({ ...curr, errorRatePct: raw }))
               const parsed = Number.parseInt(raw, 10)
-              if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 100) {
+              if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 100) {
                 bindGlobal('breaker')({ ...globalBreaker, errorRatePct: parsed })
               }
             },
             onBlur: (event: any) => {
+              const touched = breakerInputDraft.errorRatePct !== undefined
               const raw = String(event.target.value ?? '')
               const parsed = Number.parseInt(raw, 10)
               setBreakerInputDraft((curr: any) => ({ ...curr, errorRatePct: undefined }))
-              if (raw.trim() !== '' && Number.isInteger(parsed)) {
-                const clamped = Math.max(1, Math.min(100, parsed))
+              if (touched && raw.trim() !== '' && Number.isInteger(parsed)) {
+                const clamped = Math.max(0, Math.min(100, parsed))
                 if (clamped !== globalBreaker.errorRatePct) {
                   bindGlobal('breaker')({ ...globalBreaker, errorRatePct: clamped })
                 }

@@ -9506,6 +9506,70 @@ test('N30 fix: adding a preset preserves partial per-endpoint breaker overrides 
   }
 })
 
+test('N30 fix: errorRatePct accepts 0, untouched cooldownSec blur preserves sub-second cooldownMs, and backup restore cancels pending debounced writes', async () => {
+  const { mod, restore } = loadBundle()
+  const prevWindow = globalThis.window
+  globalThis.window = { confirm: () => true } as any
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        breaker: { threshold: 5, cooldownMs: 500, sampleSize: 6, errorRatePct: 50 },
+        providers: {},
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    // 1. Focusing and blurring untouched cooldownSec with sub-second cooldownMs (500ms) must NOT overwrite it to 1000ms
+    const cooldownInput = findInputsUnderLabel(globalBlockOf(render()), '冷却时间 (秒)')[0]
+    cooldownInput.props.onBlur({ target: { value: '1' } })
+    await writeSettle()
+    assert.equal(harness.writes.length, 0, 'blurring untouched cooldownSec must not write')
+
+    // 2. errorRatePct accepts 0 and persists 0
+    const errorRateInput = findInputsUnderLabel(globalBlockOf(render()), '错误率熔断阈值 (%)')[0]
+    assert.equal(errorRateInput.props.min, 0)
+    errorRateInput.props.onChange({ target: { value: '0' } })
+    findInputsUnderLabel(globalBlockOf(render()), '错误率熔断阈值 (%)')[0].props.onBlur({ target: { value: '0' } })
+    await writeSettle()
+    const zeroWrite = harness.writes.find(w =>
+      w.ops.some(op => op.path[0] === 'breaker' && op.value?.errorRatePct === 0),
+    )
+    assert.ok(zeroWrite, 'errorRatePct 0 is persisted without clamping to 1')
+
+    // 3. Pending debounced write before backup restore is canceled and cannot overwrite restored config
+    const writesBeforeRestore = harness.writes.length
+    findInputsUnderLabel(globalBlockOf(render()), '连续失败阈值')[0].props.onChange({ target: { value: '42' } })
+    const backupInput = findFirstNodeOfType(backupBlockOf(render()), 'input')
+    await backupInput.props.onChange({
+      target: {
+        files: [
+          {
+            text: async () =>
+              JSON.stringify({
+                version: 5,
+                providers: {},
+                proxyProfiles: {},
+                defaultProxy: {},
+                breaker: { threshold: 7, cooldownMs: 20_000, sampleSize: 6, errorRatePct: 30 },
+              }),
+          },
+        ],
+        value: 'backup.json',
+      },
+    })
+    await writeSettle()
+
+    const writesAfterRestore = harness.writes.slice(writesBeforeRestore)
+    assert.equal(writesAfterRestore.length, 1, 'only the backup restore write runs, pending debounced threshold=42 was canceled')
+    const restoredBreaker = writesAfterRestore[0].ops.find(op => op.path[0] === 'breaker')?.value
+    assert.equal(restoredBreaker?.threshold, 7)
+  } finally {
+    globalThis.window = prevWindow
+    restore()
+  }
+})
+
 test('N28/N30 fix: primary-open with healthy standby suppresses fast-fail banner and breaker inputs allow clearing to type', async () => {
   const { mod, restore } = loadBundle(async () => ({
     ok: true,
