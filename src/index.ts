@@ -1133,6 +1133,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
      * same race on the endpoint itself.
      */
     if (route !== undefined) {
+      const standbyProfiles = plainProfiles(config)
       const expectedIdentity =
         saved === undefined
           ? undefined
@@ -1140,9 +1141,10 @@ export function apply(ctx: any, config?: ProxyConfig): void {
               effectiveRoute(
                 saved,
                 plainDefaultProxy(config),
-                plainProfiles(config),
+                standbyProfiles,
               ),
               buildOptions.localDirect,
+              standbyProfiles,
             )
       if (
         expectedIdentity === undefined ||
@@ -1490,8 +1492,9 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       const fingerprint = routeFingerprint({
         ...effective,
         localDirect,
+        profiles,
       })
-      identities.set(provider, routeCheckIdentity(effective, localDirect))
+      identities.set(provider, routeCheckIdentity(effective, localDirect, profiles))
       const decision = routeStateDecision(routeStates.get(provider), {
         fingerprint,
         enabled: raw?.enabled === true,
@@ -1534,6 +1537,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       searchDedicatedIdentity = routeCheckIdentity(
         effectiveRoute(dedicatedRaw, defaultProxy, profiles),
         localDirect,
+        profiles,
       )
       const built = buildRouteEntry(
         SEARCH_DEDICATED_KEY,

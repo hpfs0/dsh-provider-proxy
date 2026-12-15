@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  apply,
   buildRouteEntry,
   closeTable,
   createProxyTable,
@@ -1156,5 +1157,95 @@ test('P2: routeFingerprint deduplicates standby profile IDs before capping', () 
     routeFingerprint({ ...base, backupProfileIds: ['a', 'a', 'b', 'c'] }),
     routeFingerprint({ ...base, backupProfileIds: ['a', 'b', 'c'] }),
   )
+})
+
+test('editing a standby preset changes routeFingerprint and clears stale state on rebuild', async () => {
+  const base = {
+    enabled: true,
+    protocol: 'http',
+    host: 'primary.test',
+    port: 8080,
+    localDirect: true,
+    enableProxyFailover: true,
+    backupProfileIds: ['standby-1'],
+  }
+  const fpBefore = routeFingerprint({
+    ...base,
+    profiles: {
+      'standby-1': { protocol: 'http', host: 'standby.test', port: 9001 },
+      unrelated: { protocol: 'http', host: 'other.test', port: 9002 },
+    },
+  })
+  const fpAfterPortChange = routeFingerprint({
+    ...base,
+    profiles: {
+      'standby-1': { protocol: 'http', host: 'standby.test', port: 9009 },
+      unrelated: { protocol: 'http', host: 'other.test', port: 9002 },
+    },
+  })
+  const fpAfterUnrelatedChange = routeFingerprint({
+    ...base,
+    profiles: {
+      'standby-1': { protocol: 'http', host: 'standby.test', port: 9001 },
+      unrelated: { protocol: 'http', host: 'other.test', port: 9999 },
+    },
+  })
+  assert.notEqual(fpBefore, fpAfterPortChange)
+  assert.equal(fpBefore, fpAfterUnrelatedChange)
+
+  // Verify rebuild clears stale lastUse & retired standby origin on standby edit.
+  const listeners: Record<string, Array<() => unknown>> = {}
+  const disposers: Array<() => unknown> = []
+  const ctx: any = {
+    on: (event: string, fn: () => unknown) => {
+      ;(listeners[event] ??= []).push(fn)
+      return () => {}
+    },
+    effect: (fn: () => unknown) => {
+      const d = fn()
+      if (typeof d === 'function') disposers.push(d)
+      return () => {}
+    },
+    logger: { info() {}, error() {}, warn() {} },
+    inject: () => () => {},
+  }
+  const config: any = {
+    proxyProfiles: {
+      get: () => currentProfiles,
+    },
+    providers: {
+      get: () => ({
+        deepseek: {
+          enabled: true,
+          protocol: 'http',
+          host: '127.0.0.1',
+          port: 7890,
+          enableProxyFailover: true,
+          backupProfileIds: ['standby-1'],
+        },
+      }),
+    },
+  }
+  let currentProfiles: Record<string, unknown> = {
+    'standby-1': { protocol: 'http', host: '127.0.0.1', port: 9101 },
+  }
+
+  apply(ctx, config)
+  await new Promise(resolve => setTimeout(resolve, 20))
+
+  // Seed heartbeat and verify initial standby origin exists in nodes snapshot.
+  ctx.providerProxyState.setHeartbeatState('deepseek', { status: 'unreachable', fails: 2 })
+  assert.ok(ctx.providerProxyState.nodes.some((n: any) => n.proxyOrigin === 'http://127.0.0.1:9101'))
+
+  // Edit standby-1 port and trigger loader/volatile-update.
+  currentProfiles = {
+    'standby-1': { protocol: 'http', host: '127.0.0.1', port: 9102 },
+  }
+  for (const fn of listeners['loader/volatile-update'] ?? []) await fn()
+
+  assert.equal(ctx.providerProxyState.heartbeat.deepseek, undefined)
+  assert.ok(!ctx.providerProxyState.nodes.some((n: any) => n.proxyOrigin === 'http://127.0.0.1:9101'))
+  assert.ok(ctx.providerProxyState.nodes.some((n: any) => n.proxyOrigin === 'http://127.0.0.1:9102'))
+  for (const fn of disposers) await fn()
 })
 

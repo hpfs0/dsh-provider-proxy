@@ -96,6 +96,8 @@ export interface RouteFingerprintInput {
   backupProfileIds?: string[]
   /** Whether active-standby failover is enabled for this route. */
   enableProxyFailover?: boolean
+  /** Optional preset map so edits to a referenced standby preset change the fingerprint. */
+  profiles?: ProfileMap
 }
 
 /** Stable, non-secret representation of the rule set in one route. */
@@ -117,6 +119,24 @@ function normalizedRuleSet(raw: string | undefined): string[] {
  */
 export function routeFingerprint(input: RouteFingerprintInput): string {
   const backups = uniqueBackupProfileIds(input.backupProfileIds)
+  const standby =
+    input.enableProxyFailover === true && input.profiles !== undefined
+      ? backups.map(id => {
+          const raw = input.profiles?.[id]
+          if (raw === undefined) return [id, null]
+          const norm = normalizeDefaultProxy(raw)
+          return [
+            id,
+            norm.protocol,
+            norm.host,
+            norm.port,
+            norm.username,
+            norm.password,
+            norm.proxyTls,
+            norm.proxyTlsRejectUnauthorized,
+          ]
+        })
+      : backups
   return JSON.stringify([
     input.protocol ?? 'http',
     String(input.host ?? '').trim(),
@@ -129,7 +149,7 @@ export function routeFingerprint(input: RouteFingerprintInput): string {
     normalizedRuleSet(input.bypassHosts),
     input.localDirect !== false,
     // Failover order is meaningful, so this list is NOT sorted like host rules.
-    backups,
+    standby,
     input.enableProxyFailover === true,
   ])
 }
@@ -324,8 +344,9 @@ export function buildDecide(
 export function routeCheckIdentity(
   route: RouteFingerprintInput & { testTarget?: string },
   localDirect: boolean,
+  profiles?: ProfileMap,
 ): string {
-  return `${routeFingerprint({ ...route, localDirect })}\u0000${(route.testTarget ?? '').trim()}`
+  return `${routeFingerprint({ ...route, localDirect, ...(profiles !== undefined ? { profiles } : {}) })}\u0000${(route.testTarget ?? '').trim()}`
 }
 
 /** One built route, or the reason it could not be built. */
