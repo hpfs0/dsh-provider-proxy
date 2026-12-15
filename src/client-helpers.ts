@@ -11,6 +11,7 @@ import {
   DEFAULT_BREAKER_CONFIG,
   PROTOCOLS,
   normalizeBreakerConfig,
+  normalizePartialBreakerConfig,
   normalizePoolRoutingPolicy,
   type BreakerConfig,
   type DefaultProxyValue as ProfileValue,
@@ -484,6 +485,7 @@ export function view(route: Partial<RouteValue> | undefined): RouteValue {
 
 /** Schema defaults for one preset, so a half-filled one still renders. */
 export function profileView(profile: Partial<ProfileValue> | undefined): ProfileValue {
+  const breaker = normalizePartialBreakerConfig(profile?.breaker)
   const result: ProfileValue = {
     protocol: PROTOCOLS.includes(profile?.protocol as Protocol)
       ? (profile!.protocol as Protocol)
@@ -496,7 +498,7 @@ export function profileView(profile: Partial<ProfileValue> | undefined): Profile
     proxyTlsRejectUnauthorized: profile?.proxyTlsRejectUnauthorized !== false,
     backupProfileIds: Array.isArray(profile?.backupProfileIds) ? [...profile!.backupProfileIds] : [],
     enableProxyFailover: profile?.enableProxyFailover === true,
-    ...(profile?.breaker !== undefined ? { breaker: normalizeBreakerConfig(profile.breaker) } : {}),
+    ...(breaker !== undefined ? { breaker } : {}),
   }
   if (!result.backupProfileIds.length) {
     delete (result as any).backupProfileIds

@@ -902,3 +902,59 @@ test('N30: rejection matrix refuses version > 5, float version, invalid poolRout
     DefaultProxy({ host: '127.0.0.1', port: 7890, breaker: { threshold: 0 } }),
   )
 })
+
+test('N30 fix: partial endpoint breaker overrides and per-route breaker survive normalization and v5 backup round-trip', () => {
+  const { normalizeDefaultProxy, normalizeRoute } = schema
+  const partialDefault = normalizeDefaultProxy({
+    host: '127.0.0.1',
+    port: 7890,
+    breaker: { threshold: 2 },
+  })
+  assert.deepEqual(
+    partialDefault.breaker,
+    { threshold: 2 },
+    'normalizeDefaultProxy preserves partial breaker override without filling unrelated defaults',
+  )
+
+  const routeWithBreaker = normalizeRoute('custom', {
+    enabled: true,
+    host: '127.0.0.1',
+    port: 7891,
+    breaker: { threshold: 3 },
+  })
+  assert.deepEqual(routeWithBreaker.breaker, { threshold: 3 })
+
+  const doc = buildBackup(
+    {
+      providers: {
+        custom: {
+          enabled: true,
+          host: '127.0.0.1',
+          port: 7891,
+          breaker: { threshold: 3 },
+        },
+      },
+      proxyProfiles: {
+        Fast: {
+          host: '10.0.0.1',
+          port: 7892,
+          breaker: { errorRatePct: 25 },
+        },
+      },
+      defaultProxy: {
+        host: '127.0.0.1',
+        port: 7890,
+        breaker: { cooldownMs: 5000 },
+      },
+      breaker: { threshold: 5, cooldownMs: 12_000, sampleSize: 6, errorRatePct: 50 },
+    },
+    { includePasswords: false },
+  )
+
+  const parsed = parseBackup(JSON.stringify(doc))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  assert.deepEqual(parsed.document.providers.custom.breaker, { threshold: 3 })
+  assert.deepEqual(parsed.document.proxyProfiles.Fast.breaker, { errorRatePct: 25 })
+  assert.deepEqual(parsed.document.defaultProxy.breaker, { cooldownMs: 5000 })
+})

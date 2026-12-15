@@ -506,12 +506,16 @@ export function buildRouteEntry(
         ? '__default__'
         : undefined
 
-  const primaryBreaker =
+  const endpointBreaker =
     resolved.binding.kind === 'profile'
       ? normalizeDefaultProxy(resolved.endpoint).breaker
       : resolved.binding.kind === 'default'
         ? options.defaultProxy.breaker
         : undefined
+  const primaryBreaker =
+    endpointBreaker !== undefined || route.breaker !== undefined
+      ? { ...(endpointBreaker ?? {}), ...(route.breaker ?? {}) }
+      : undefined
 
   return {
     ok: true,

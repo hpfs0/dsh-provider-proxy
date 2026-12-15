@@ -9472,6 +9472,40 @@ test('N30 fix: adding a preset preserves existing per-endpoint breaker overrides
   }
 })
 
+test('N30 fix: adding a preset preserves partial per-endpoint breaker overrides without expanding defaults', async () => {
+  const { mod, restore } = loadBundle()
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        proxyProfiles: {
+          'Partial-1': {
+            protocol: 'http',
+            host: '10.0.0.1',
+            port: 7891,
+            breaker: { threshold: 2 },
+          },
+        },
+        providers: {},
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    const tree = render()
+    const nameInput = findInputsByPlaceholder(tree, '新预设名称，例如 HK-Proxy')[0]
+    nameInput.props.onChange({ target: { value: 'Partial-2' } })
+    const addBtn = findButtons(render()).find(b => textsOf(b).includes('添加预设'))
+    addBtn.props.onClick()
+    await writeSettle()
+
+    const write = harness.writes.find(w => w.ops.some(op => op.path[0] === 'proxyProfiles'))
+    assert.ok(write, 'proxyProfiles write occurs')
+    assert.deepEqual(write.ops[0].value['Partial-1'].breaker, { threshold: 2 })
+  } finally {
+    restore()
+  }
+})
+
 test('N28/N30 fix: primary-open with healthy standby suppresses fast-fail banner and breaker inputs allow clearing to type', async () => {
   const { mod, restore } = loadBundle(async () => ({
     ok: true,

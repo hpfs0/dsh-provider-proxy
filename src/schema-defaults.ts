@@ -30,6 +30,7 @@ export interface ProviderProxyRouteValue {
   testTarget: string
   backupProfileIds: string[]
   enableProxyFailover: boolean
+  breaker?: Partial<BreakerConfig>
 }
 
 export interface BreakerConfig {
@@ -74,6 +75,50 @@ export function normalizeBreakerConfig(raw?: Partial<BreakerConfig> | null): Bre
     sampleSize,
     errorRatePct,
   }
+}
+
+/**
+ * Normalize a per-endpoint partial breaker override without filling omitted fields
+ * from defaults, so unset fields still inherit from the global `breaker` config.
+ */
+export function normalizePartialBreakerConfig(
+  raw?: Partial<BreakerConfig> | null,
+): Partial<BreakerConfig> | undefined {
+  if (raw === null || raw === undefined || typeof raw !== 'object') return undefined
+  const out: Partial<BreakerConfig> = {}
+  if (raw.threshold !== undefined) {
+    const thresholdRaw = Number(raw.threshold)
+    if (Number.isFinite(thresholdRaw) && thresholdRaw >= 1) {
+      out.threshold = Math.floor(thresholdRaw)
+    }
+  }
+  if (raw.cooldownMs !== undefined) {
+    const cooldownRaw = Number(raw.cooldownMs)
+    if (Number.isFinite(cooldownRaw) && cooldownRaw >= 0) {
+      out.cooldownMs = Math.floor(cooldownRaw)
+    }
+  }
+  if (raw.sampleSize !== undefined) {
+    const sampleRaw = Number(raw.sampleSize)
+    if (Number.isFinite(sampleRaw) && sampleRaw >= 1) {
+      out.sampleSize = Math.floor(sampleRaw)
+    }
+  }
+  if (raw.errorRatePct !== undefined) {
+    const errorRateRaw = Number(raw.errorRatePct)
+    if (Number.isFinite(errorRateRaw) && errorRateRaw >= 0 && errorRateRaw <= 100) {
+      out.errorRatePct = errorRateRaw
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/** Merge global breaker defaults with an optional per-endpoint partial override. */
+export function mergeBreakerConfig(
+  base?: Partial<BreakerConfig> | null,
+  override?: Partial<BreakerConfig> | null,
+): BreakerConfig {
+  return normalizeBreakerConfig({ ...(base ?? {}), ...(override ?? {}) })
 }
 
 /** The normalized shared endpoint / named preset value. */

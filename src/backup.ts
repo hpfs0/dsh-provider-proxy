@@ -42,6 +42,7 @@ import {
   PROTOCOLS,
   normalizeBreakerConfig,
   normalizeHeartbeatConfig,
+  normalizePartialBreakerConfig,
   normalizePoolRoutingPolicy,
   type BreakerConfig,
   type DefaultProxyValue,
@@ -82,6 +83,7 @@ const MAX_SUPPORTED_VERSION = BACKUP_VERSION
 function normalizeEndpoint(raw: Partial<DefaultProxyValue> | undefined): DefaultProxyValue {
   const value = raw ?? {}
   const backupProfileIds = uniqueBackupProfileIds(value.backupProfileIds)
+  const breaker = normalizePartialBreakerConfig(value.breaker)
   return {
     protocol: PROTOCOLS.includes(value.protocol as Protocol) ? (value.protocol as Protocol) : 'http',
     host: typeof value.host === 'string' ? value.host.trim() : '',
@@ -92,7 +94,7 @@ function normalizeEndpoint(raw: Partial<DefaultProxyValue> | undefined): Default
     proxyTlsRejectUnauthorized: value.proxyTlsRejectUnauthorized !== false,
     backupProfileIds,
     enableProxyFailover: value.enableProxyFailover === true,
-    ...(value.breaker !== undefined ? { breaker: normalizeBreakerConfig(value.breaker) } : {}),
+    ...(breaker !== undefined ? { breaker } : {}),
   }
 }
 
@@ -160,6 +162,7 @@ const FALLBACK_TEST_URL = DEFAULT_TEST_URL
 function fillRoute(raw: Partial<ProviderProxyRouteValue> | undefined): ProviderProxyRouteValue {
   const value = raw ?? {}
   const backupProfileIds = uniqueBackupProfileIds(value.backupProfileIds)
+  const breaker = normalizePartialBreakerConfig(value.breaker)
   return {
     enabled: value.enabled === true,
     profileId: typeof value.profileId === 'string' ? value.profileId.trim() : '',
@@ -178,6 +181,7 @@ function fillRoute(raw: Partial<ProviderProxyRouteValue> | undefined): ProviderP
     testTarget: typeof value.testTarget === 'string' ? value.testTarget : '',
     backupProfileIds,
     enableProxyFailover: value.enableProxyFailover === true,
+    ...(breaker !== undefined ? { breaker } : {}),
   }
 }
 

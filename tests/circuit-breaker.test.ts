@@ -634,3 +634,97 @@ test('N28 fix: standby success under lowest-latency does not heal primary heartb
     await origin.close()
   }
 })
+
+test('N28 fix: own-route breaker override applies and partial preset breaker inherits remaining fields from global breaker', async () => {
+  const origin = await startOriginServer()
+  const badPort1 = await getUnusedPort()
+  const badPort2 = await getUnusedPort()
+
+  const events = new EventEmitter()
+  const effects: (() => unknown)[] = []
+
+  const config: any = {
+    providers: {
+      ownCustom: {
+        enabled: true,
+        protocol: 'http',
+        host: '127.0.0.1',
+        port: badPort1,
+        breaker: { threshold: 2 },
+      },
+      presetPartial: {
+        enabled: true,
+        profileId: 'Partial-Preset',
+      },
+    },
+    proxyProfiles: {
+      'Partial-Preset': {
+        protocol: 'http',
+        host: '127.0.0.1',
+        port: badPort2,
+        breaker: { threshold: 2 },
+      },
+    },
+    breaker: { threshold: 5, cooldownMs: 12_345, sampleSize: 6, errorRatePct: 50 },
+    localDirect: false,
+  }
+
+  const ctx: any = {
+    logger: { info: () => {}, warn: () => {} },
+    llm: {
+      listProviders: () => [
+        { id: 'ownCustom', name: 'Own Custom' },
+        { id: 'presetPartial', name: 'Preset Partial' },
+      ],
+    },
+    on: (name: string, fn: (...args: any[]) => unknown) => {
+      events.on(name, fn)
+      return () => events.off(name, fn)
+    },
+    effect: (fn: () => unknown) => {
+      effects.push(fn)
+    },
+  }
+
+  apply(ctx, config)
+  const cleanup = effects.map(fn => fn())
+
+  try {
+    const callProvider = async (provider: string) => {
+      const listeners = events.rawListeners('llm/stream') as ((opts: any, next: any) => AsyncIterable<any>)[]
+      const stream = listeners[0](
+        { provider },
+        () =>
+          (async function* () {
+            const res = await fetch(origin.url)
+            yield await res.json()
+          })(),
+      )
+      for await (const _chunk of stream) {
+        // consume
+      }
+    }
+
+    // Both routes have threshold=2 override (instead of global 5), and inherit global cooldownMs=12345
+    await assert.rejects(() => callProvider('ownCustom'))
+    assert.equal(ctx.providerProxyState.circuitBreakers.ownCustom.state, 'closed')
+    await assert.rejects(() => callProvider('ownCustom'))
+    assert.equal(ctx.providerProxyState.circuitBreakers.ownCustom.state, 'open')
+    assert.equal(ctx.providerProxyState.circuitBreakers.ownCustom.cooldownMs, 12_345)
+
+    await assert.rejects(() => callProvider('presetPartial'))
+    assert.equal(ctx.providerProxyState.circuitBreakers.presetPartial.state, 'closed')
+    await assert.rejects(() => callProvider('presetPartial'))
+    assert.equal(ctx.providerProxyState.circuitBreakers.presetPartial.state, 'open')
+    assert.equal(
+      ctx.providerProxyState.circuitBreakers.presetPartial.cooldownMs,
+      12_345,
+      'partial preset breaker inherits global cooldownMs instead of resetting to 30000ms default',
+    )
+  } finally {
+    for (const fn of cleanup) {
+      if (typeof fn === 'function') await fn()
+    }
+    await origin.close()
+  }
+})

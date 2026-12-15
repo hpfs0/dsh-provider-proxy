@@ -33,8 +33,10 @@ import {
 } from './proxy-table.js'
 import {
   DEFAULT_TEST_URL,
+  mergeBreakerConfig,
   normalizeBreakerConfig,
   normalizeHeartbeatConfig,
+  normalizePartialBreakerConfig,
   normalizePoolRoutingPolicy,
   normalizeRetryAttempts,
   normalizeRetryBackoffBaseMs,
@@ -510,14 +512,14 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         dispatcher: s.dispatcher,
         proxyOrigin: s.proxyOrigin,
         nodeKey: s.proxyOrigin,
-        breakerConfig: s.breaker ?? globalBreaker,
+        breakerConfig: mergeBreakerConfig(globalBreaker, s.breaker),
       })),
       enableProxyFailover: route.enableProxyFailover,
       poolRoutingPolicy: plainPoolRoutingPolicy(config),
       poolKey: failoverKey,
       primaryNodeKey: route.proxyOrigin,
       latencyTracker,
-      breakerConfig: route.breaker ?? globalBreaker,
+      breakerConfig: mergeBreakerConfig(globalBreaker, route.breaker),
       circuitBreaker,
       failbackCooldownMs: 10_000,
       isPrimaryFailed: () => {
@@ -1193,7 +1195,10 @@ export function apply(ctx: any, config?: ProxyConfig): void {
             if (typeof outcome.ms === 'number') {
               latencyTracker.recordSuccess(route.proxyOrigin, outcome.ms, Date.now(), false)
             }
-            circuitBreaker.recordSuccess(route.proxyOrigin, route.breaker ?? plainBreakerConfig(config))
+            circuitBreaker.recordSuccess(
+              route.proxyOrigin,
+              mergeBreakerConfig(plainBreakerConfig(config), route.breaker),
+            )
             heartbeatStates.set(provider, {
               status: 'healthy',
               lastCheckAt: Date.now(),
@@ -1678,7 +1683,10 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     ) => {
       const existing = byOrigin.get(proxyOrigin)
       const tracked = latencyTracker.snapshot(proxyOrigin)
-      const breakerSnap = circuitBreaker.snapshot(proxyOrigin, breakerOverride ?? globalBreaker)
+      const breakerSnap = circuitBreaker.snapshot(
+        proxyOrigin,
+        mergeBreakerConfig(globalBreaker, breakerOverride),
+      )
       if (existing !== undefined) {
         if (statusHint === 'unreachable') existing.status = 'unreachable'
         return
@@ -1738,10 +1746,17 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     const globalBreaker = plainBreakerConfig(config)
     const out: Record<string, CircuitBreakerSnapshot> = {}
     for (const entry of current.values()) {
-      const snap = circuitBreaker.snapshot(entry.proxyOrigin, entry.breaker ?? globalBreaker)
+      const snap = circuitBreaker.snapshot(
+        entry.proxyOrigin,
+        mergeBreakerConfig(globalBreaker, entry.breaker),
+      )
       if (snap.state === 'open' && entry.enableProxyFailover && entry.standbyDispatchers.length > 0) {
         const hasHealthyStandby = entry.standbyDispatchers.some(
-          s => circuitBreaker.peekState(s.proxyOrigin, s.breaker ?? globalBreaker) !== 'open',
+          s =>
+            circuitBreaker.peekState(
+              s.proxyOrigin,
+              mergeBreakerConfig(globalBreaker, s.breaker),
+            ) !== 'open',
         )
         out[entry.provider] = hasHealthyStandby ? { ...snap, hasHealthyStandby: true } : snap
       } else {
@@ -2245,7 +2260,9 @@ export {
   POOL_ROUTING_POLICIES,
   ProviderProxyRoute,
   DefaultProxy,
+  mergeBreakerConfig,
   normalizeBreakerConfig,
+  normalizePartialBreakerConfig,
   normalizePoolRoutingPolicy,
   normalizeRoute,
   normalizeDefaultProxy,

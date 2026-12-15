@@ -23,8 +23,10 @@ import {
   DEFAULT_TEST_URL,
   POOL_ROUTING_POLICIES,
   PROTOCOLS,
+  mergeBreakerConfig,
   normalizeBreakerConfig,
   normalizeHeartbeatConfig,
+  normalizePartialBreakerConfig,
   normalizePoolRoutingPolicy,
   type BreakerConfig,
   type DefaultProxyValue,
@@ -316,8 +318,10 @@ export {
   DEFAULT_POOL_ROUTING_POLICY,
   DEFAULT_TEST_URL,
   POOL_ROUTING_POLICIES,
+  mergeBreakerConfig,
   normalizeBreakerConfig,
   normalizeHeartbeatConfig,
+  normalizePartialBreakerConfig,
   normalizePoolRoutingPolicy,
   type BreakerConfig,
   type DefaultProxyValue,
@@ -361,6 +365,7 @@ function plain<T>(parsed: unknown): T {
 export function normalizeDefaultProxy(raw: Partial<DefaultProxyValue> | undefined): DefaultProxyValue {
   const value = plain<DefaultProxyValue>(DefaultProxy(raw ?? {}))
   const backupProfileIds = uniqueBackupProfileIds(value.backupProfileIds)
+  const breaker = normalizePartialBreakerConfig(raw?.breaker)
   return {
     protocol: value.protocol,
     host: value.host.trim(),
@@ -371,7 +376,7 @@ export function normalizeDefaultProxy(raw: Partial<DefaultProxyValue> | undefine
     proxyTlsRejectUnauthorized: value.proxyTlsRejectUnauthorized !== false,
     backupProfileIds,
     enableProxyFailover: value.enableProxyFailover === true,
-    ...(raw?.breaker !== undefined ? { breaker: normalizeBreakerConfig(raw.breaker) } : {}),
+    ...(breaker !== undefined ? { breaker } : {}),
   }
 }
 
@@ -404,6 +409,7 @@ export function normalizeRoute(
   const proxyTlsRejectUnauthorized = value.proxyTlsRejectUnauthorized !== false
   const backupProfileIds = uniqueBackupProfileIds(value.backupProfileIds)
   const enableProxyFailover = value.enableProxyFailover === true
+  const breaker = normalizePartialBreakerConfig(raw?.breaker ?? value.breaker)
 
   // A disabled route is normally returned untouched: nothing has been asked of
   // it, so a half-typed endpoint must not be reported as a problem. The
@@ -411,7 +417,7 @@ export function normalizeRoute(
   // switched on yet — so it passes `requireEnabled: false` to get exactly the
   // validation routing would apply once the route is on.
   if (!value.enabled && options?.requireEnabled !== false) {
-    return {
+    const out: ProviderProxyRouteValue = {
       ...value,
       profileId,
       port: value.port || 0,
@@ -423,6 +429,9 @@ export function normalizeRoute(
       backupProfileIds,
       enableProxyFailover,
     }
+    if (breaker !== undefined) out.breaker = breaker
+    else delete out.breaker
+    return out
   }
 
   const host = value.host.trim()
@@ -439,7 +448,7 @@ export function normalizeRoute(
       `dsh-provider-proxy: provider "${provider}" 的代理端口无效（需为 1-65535 的整数）`,
     )
   }
-  return {
+  const out: ProviderProxyRouteValue = {
     ...value,
     profileId,
     host,
@@ -452,4 +461,7 @@ export function normalizeRoute(
     backupProfileIds,
     enableProxyFailover,
   }
+  if (breaker !== undefined) out.breaker = breaker
+  else delete out.breaker
+  return out
 }
