@@ -797,3 +797,87 @@ test('N28 fix: 502 tripping breaker on final retry or retryAttempts 0 fails over
     await origin.close()
   }
 })
+
+test('buildNodesSnapshot honors route-level breaker overrides when preset shares origin', async () => {
+  const origin = await startOriginServer()
+  const badPort = await getUnusedPort()
+  const events = new EventEmitter()
+  const effects: (() => unknown)[] = []
+
+  const config: any = {
+    retryAttempts: 0,
+    breaker: { threshold: 5, cooldownMs: 60_000, sampleSize: 6, errorRatePct: 50 },
+    localDirect: false,
+    proxyProfiles: {
+      // Preset itself does NOT define a custom breaker -> registers origin first with global 60_000ms.
+      'Shared-Preset': { protocol: 'http', host: '127.0.0.1', port: badPort },
+    },
+    providers: {
+      openai: {
+        enabled: true,
+        profileId: 'Shared-Preset',
+        // Route overrides threshold & cooldownMs so nodes leaderboard must use this shorter cooldown.
+        breaker: { threshold: 2, cooldownMs: 40 },
+      },
+    },
+  }
+
+  const ctx: any = {
+    logger: { info: () => {}, warn: () => {} },
+    llm: {
+      listProviders: () => [{ id: 'openai', name: 'OpenAI' }],
+    },
+    on: (name: string, fn: (...args: any[]) => unknown) => {
+      events.on(name, fn)
+      return () => events.off(name, fn)
+    },
+    effect: (fn: () => unknown) => {
+      effects.push(fn)
+    },
+  }
+
+  apply(ctx, config)
+  const cleanup = effects.map(fn => fn())
+
+  try {
+    const callOpenAI = async () => {
+      const listeners = events.rawListeners('llm/stream') as ((opts: any, next: any) => AsyncIterable<any>)[]
+      const stream = listeners[0](
+        { provider: 'openai' },
+        () =>
+          (async function* () {
+            const res = await fetch(origin.url)
+            yield await res.json()
+          })(),
+      )
+      for await (const _chunk of stream) {
+        // consume
+      }
+    }
+
+    await assert.rejects(() => callOpenAI())
+    await assert.rejects(() => callOpenAI())
+
+    const proxyOrigin = `http://127.0.0.1:${badPort}`
+    assert.equal(ctx.providerProxyState.circuitBreakers.openai.state, 'open')
+    const nodeOpen = ctx.providerProxyState.nodes.find((n: any) => n.proxyOrigin === proxyOrigin)
+    assert.equal(nodeOpen?.breakerState, 'open')
+    assert.ok((nodeOpen?.cooldownRemainingMs ?? Infinity) <= 40)
+
+    await new Promise(r => setTimeout(r, 60))
+
+    assert.equal(ctx.providerProxyState.circuitBreakers.openai.state, 'half-open')
+    const nodeHalfOpen = ctx.providerProxyState.nodes.find((n: any) => n.proxyOrigin === proxyOrigin)
+    assert.equal(
+      nodeHalfOpen?.breakerState,
+      'half-open',
+      'leaderboard node must apply route breaker override cooldown instead of stalling at preset/global cooldown',
+    )
+    assert.equal(nodeHalfOpen?.cooldownRemainingMs, undefined)
+  } finally {
+    for (const fn of cleanup) {
+      if (typeof fn === 'function') await fn()
+    }
+    await origin.close()
+  }
+})

@@ -1700,15 +1700,27 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       breakerOverride?: Partial<BreakerConfig>,
     ) => {
       const existing = byOrigin.get(proxyOrigin)
+      if (existing !== undefined) {
+        if (statusHint === 'unreachable') existing.status = 'unreachable'
+        if (breakerOverride !== undefined) {
+          const breakerSnap = circuitBreaker.snapshot(
+            proxyOrigin,
+            mergeBreakerConfig(globalBreaker, breakerOverride),
+          )
+          existing.breakerState = breakerSnap.state
+          if (breakerSnap.cooldownRemainingMs > 0) {
+            existing.cooldownRemainingMs = breakerSnap.cooldownRemainingMs
+          } else {
+            delete existing.cooldownRemainingMs
+          }
+        }
+        return
+      }
       const tracked = latencyTracker.snapshot(proxyOrigin)
       const breakerSnap = circuitBreaker.snapshot(
         proxyOrigin,
         mergeBreakerConfig(globalBreaker, breakerOverride),
       )
-      if (existing !== undefined) {
-        if (statusHint === 'unreachable') existing.status = 'unreachable'
-        return
-      }
       byOrigin.set(proxyOrigin, {
         id,
         label,
