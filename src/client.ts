@@ -248,7 +248,10 @@ async function writeConfig(ctx: any, ops: readonly unknown[]): Promise<void> {
   if (typeof form?.mutate !== 'function') {
     throw new Error('dsh-provider-proxy: settings transport unavailable')
   }
-  await form.mutate(ops as any[], readConfig(ctx).revision)
+  const accepted = await form.mutate(ops as any[], readConfig(ctx).revision)
+  if (accepted === false) {
+    throw new Error('dsh-provider-proxy: 宿主拒绝了本次设置写入')
+  }
 }
 
 /**

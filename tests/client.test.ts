@@ -9633,3 +9633,69 @@ test('N28/N30 fix: primary-open with healthy standby suppresses fast-fail banner
     restore()
   }
 })
+
+test('DSH 0.3.0-rc.2 compat: ConfigForm.mutate returning false triggers error banner and draft rollback', async () => {
+  const { mod, restore } = loadBundle()
+  const prevWindow = globalThis.window
+  globalThis.window = { confirm: () => true } as any
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        providers: {
+          sensenova: { enabled: false, protocol: 'http', host: '127.0.0.1', port: 7890 },
+        },
+      },
+    })
+    harness.form.mutate = async () => false
+
+    const [, render] = renderPage(mod, harness)
+    await settle()
+
+    // 1. Field edit when mutate resolves false must roll back draft and display error alert
+    const hostInput = findInputsByPlaceholder(cardFor(render(), 'sensenova'), '127.0.0.1')[0]
+    hostInput.props.onChange({ target: { value: '10.9.9.9' } })
+    assert.equal(
+      findInputsByPlaceholder(cardFor(render(), 'sensenova'), '127.0.0.1')[0].props.value,
+      '10.9.9.9',
+      'optimistic draft appears before settlement',
+    )
+    await writeSettle()
+
+    const afterTree = render()
+    assert.equal(
+      findInputsByPlaceholder(cardFor(afterTree, 'sensenova'), '127.0.0.1')[0].props.value,
+      '127.0.0.1',
+      'draft rolls back when ConfigForm.mutate resolves false',
+    )
+    assert.ok(
+      textsOf(afterTree).join(' ').includes('宿主拒绝了本次设置写入'),
+      'page displays refusal reason instead of false saved status',
+    )
+
+    // 2. Backup restore when mutate resolves false must surface error instead of claiming restored
+    const backupInput = findFirstNodeOfType(backupBlockOf(render()), 'input')
+    await backupInput.props.onChange({
+      target: {
+        files: [
+          {
+            text: async () =>
+              JSON.stringify({
+                version: 5,
+                providers: { openai: { enabled: true, host: '127.0.0.1', port: 7891 } },
+                proxyProfiles: {},
+                defaultProxy: {},
+              }),
+          },
+        ],
+        value: 'backup.json',
+      },
+    })
+    await writeSettle()
+    const restoreText = textsOf(render()).join(' ')
+    assert.ok(restoreText.includes('宿主拒绝了本次设置写入'))
+    assert.ok(!restoreText.includes('已从备份恢复'))
+  } finally {
+    globalThis.window = prevWindow
+    restore()
+  }
+})
