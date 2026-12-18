@@ -1,6 +1,8 @@
 # dsh-provider-proxy [![DSH Market](https://raw.githubusercontent.com/2BingLing/dsh-market/master/assets/readme/badge-listed-zh.svg)](https://dsh.market/)
 
-给 **DeepSeek Harness**（`0.2.0-rc.1` 及以上）用的插件：在 **设置** 里为**每个 provider 单独配置**「这个 provider 要不要走代理」，填写代理类型 + IP/端口。只有被你打开开关的 provider 走代理，其余 provider 和 DSH 的其它流量保持原来的直连路径。
+给 **DeepSeek Harness**（`0.2.0-rc.1` – `0.3.x`）用的插件：在 **设置** 里为**每个 provider 单独配置**「这个 provider 要不要走代理」，填写代理类型 + IP/端口。只有被你打开开关的 provider 走代理，其余 provider 和 DSH 的其它流量保持原来的直连路径。
+
+**v1.5.1 (Reliability, DSH 0.3.x Compatibility & Performance Fixes)** 是 v1.5.0 的可靠性修复与兼容补丁：支持单路由 `breaker` 覆盖及局部参数继承并持久化到 Schema v5；修复 5xx/407 熔断切换、故障节点迟滞排序、直连 `web.search` 心跳/统计污染、备用预设变更路由指纹失效、健康榜共享节点熔断覆盖及观测窗口跨机时钟偏差；修复前端 `errorRatePct: 0`/亚秒冷却/备份恢复防抖竞争并兼容 DSH `0.3.0-rc.2`（`engines.dsh: >=0.2.0-rc.1 <0.4.0` 与 `ConfigForm.mutate === false`）；同时优化前端单帧预计算、卸载清理轮询闭包与自检临时路由跳过备用连接池构造。
 
 **v1.5.0 (HA Part 2: Latency-Aware Routing & Circuit Breaker)** 在 v1.4.x 主备容灾与智能重试的基础上，补齐多节点自适应调度与雪崩防护：
 - **动态时延感知与多节点负载均衡 (N27 Latency-Aware Routing)**：基于真实请求、自检与心跳的 EWMA（$\alpha = 0.2$）RTT 追踪与健康分评估；支持 `priority`（优先级顺序）、`lowest-latency`（最低时延优先）与 `round-robin`（平滑加权轮询）三种调度策略；仪表盘新增「节点健康与延迟天梯榜」，卡片支持一键切换调度策略。

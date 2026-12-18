@@ -33,6 +33,7 @@
 | **v1.4.1** | Audit & Security Fixes | #1、审查 7 项、#2 peer 范围 | patch：5xx 重试仅限幂等 | 见发布说明 | 2026-11-27（已发布） |
 | **v1.4.2** | Stability Fixes & Maintainability Refactor | 跨 realm Request、重试/流/心跳/搜索/UI 缺陷修复与模块化重构 | patch：Schema v4 不变 | 见发布说明 | 2026-11-30（已发布） |
 | **v1.5.0** | HA Part 2: Latency-Aware Routing & Circuit Breaker | N27、N28、N30（Schema v5、ARIA 治理与测试封顶） | minor：备份 v5 + 调度与熔断行为 | 见发布说明 | 2026-12-14（已发布） |
+| **v1.5.1** | Reliability, DSH 0.3.x Compat & Perf Fixes | 单路由熔断覆盖、5xx/407 切换、直连搜索隔离、备用指纹失效、DSH 0.3.x 兼容、前端预计算与自检性能 | patch：Schema v5 不变 | 见发布说明 | 2026-12-18（已发布） |
 
 版本号理由：
 
@@ -229,3 +230,4 @@
 | --- | --- |
 | 2026-11-09 | 初稿：27 项缺陷分入 v1.1.1 / v1.2.0 / v1.3.0，含条件补丁 v1.1.2 与 v1.3.1 窗口 |
 | 2026-12-14 | 标记 v1.4.2 / v1.5.0 已发布，补充 v1.5.0 发布范围与门禁记录 |
+| 2026-12-18 | 标记 v1.5.1 已发布，补充 v1.5.1 修复、DSH 0.3.x 兼容与性能优化门禁记录 |
