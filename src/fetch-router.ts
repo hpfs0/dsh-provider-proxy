@@ -628,10 +628,11 @@ function installSharedRouter(): RouterState {
     // Key SWRR state by logical pool (provider route) and policy only: stale
     // node keys are pruned inside selectCandidates on each selection, so changing
     // pool membership or failover toggles cannot leak orphaned pool maps.
-    const swrrPoolKey = `${active.poolKey ?? primaryNodeKey}${policy}`
+    const swrrPoolKey = `${active.poolKey ?? primaryNodeKey}\u0000${policy}`
     const candidates = tracker.selectCandidates(policy, swrrPoolKey, rawCandidates)
 
     let isFallback = false
+    let sawAuthError = false
     let failoverProfileId: string | undefined
     let selectedProfileId: string | undefined
     let primaryFailedThisCall = false
@@ -805,6 +806,7 @@ function installSharedRouter(): RouterState {
               // same proxy cannot succeed, and must NEVER fall back to direct
               // (that would bypass the proxy the user required). Fail over to a
               // healthy standby instead when the body can be replayed.
+              sawAuthError = true
               if (candidate.kind === 'primary') {
                 setPrimaryFailed()
                 primaryFailedThisCall = true
@@ -815,14 +817,15 @@ function installSharedRouter(): RouterState {
             if (proxyStatus !== undefined) {
               // Proxy refused CONNECT with a non-200 status (e.g. 502/503/504):
               // undici throws RequestAbortedError instead of returning a
-              // Response. Treat like proxy 5xx: retry idempotent requests while
-              // the breaker stays closed, then fail over to healthy standbys.
+              // Response. Retry transient proxy statuses (5xx/429) for idempotent
+              // requests while the breaker stays closed, then fail over.
               if (candidate.kind === 'primary') {
                 setPrimaryFailed()
                 primaryFailedThisCall = true
               }
               if (!canReplayRequest(input, init)) throw error
               if (
+                (proxyStatus >= 500 || proxyStatus === 429) &&
                 !permit.isProbe &&
                 snap.state !== 'open' &&
                 totalRetries < maxRetries &&
@@ -883,6 +886,7 @@ function installSharedRouter(): RouterState {
       if (
         active.enableFallbackDirect &&
         (isNetworkFailoverError(lastError) || isCircuitBreakerOpenError(lastError)) &&
+        !sawAuthError &&
         !isProxyAuthError(lastError) &&
         canReplayRequest(input, init)
       ) {

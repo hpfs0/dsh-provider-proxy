@@ -1348,7 +1348,7 @@ function renderPage(ctx: any): unknown {
   })
   // The setter is published right after the hook so the initializer's promise
   // can reach it. It is re-published on every render, so the latest wins.
-  catalogueSetter = catalog => {
+  const applyCatalog = (catalog: Catalog): void => {
     maybePruneOrphans({
       ctx,
       configured,
@@ -1375,11 +1375,14 @@ function renderPage(ctx: any): unknown {
       pending: false,
     })
   }
+  catalogueSetter = applyCatalog
   // Keeps the catalogue (rows, hit counts, rejected routes) current while the
   // page is open; see the function's own notes for the staleness handling.
   touchCatalogPolling()
   if (typeof React.useEffect === 'function') {
     React.useEffect(() => {
+      // Re-attach the setter on effect re-run (e.g. React StrictMode setup -> cleanup -> setup).
+      catalogueSetter = applyCatalog
       touchCatalogPolling()
       return () => stopCatalogPolling()
     }, [])
@@ -3502,12 +3505,12 @@ function renderPage(ctx: any): unknown {
    */
   const breakerOverrideControls = (options: {
     scopeKey: string
-    path: unknown[]
     label: string
     override?: Partial<BreakerConfig>
     inherited: BreakerConfig
+    onCommit: (next: Partial<BreakerConfig>) => void
   }): unknown => {
-    const { scopeKey, path, label, override, inherited } = options
+    const { scopeKey, label, override, inherited, onCommit } = options
     const current: Partial<BreakerConfig> = override ?? {}
     const fields: Array<{
       key: keyof BreakerConfig
@@ -3526,28 +3529,17 @@ function renderPage(ctx: any): unknown {
       const trimmed = rawValue.trim()
       const parsed = Number.parseInt(trimmed, 10)
       if (trimmed === '') {
+        if (next[field.key] === undefined) return
         delete next[field.key]
       } else if (Number.isInteger(parsed)) {
         const clamped = Math.max(field.min, Math.min(field.max, parsed))
-        next[field.key] = field.toMs ? clamped * 1000 : clamped
+        const nextVal = field.toMs ? clamped * 1000 : clamped
+        if (next[field.key] === nextVal) return
+        next[field.key] = nextVal
       } else {
         return
       }
-      const dKey = `${scopeKey}::${String(field.key)}`
-      setOverrideInputDraft((curr: any) => ({ ...curr, [dKey]: undefined }))
-      save(
-        dKey,
-        path,
-        `${label}.breaker`,
-        next,
-        () => {
-          setOverrideInputDraft((curr: any) => {
-            const nextDraft = { ...curr }
-            delete nextDraft[dKey]
-            return nextDraft
-          })
-        },
-      )
+      onCommit(next)
     }
     return h(
       'div',
@@ -3591,8 +3583,15 @@ function renderPage(ctx: any): unknown {
                 }
               },
               onBlur: (event: any) => {
-                const raw = overrideInputDraft[dKey] !== undefined ? String(overrideInputDraft[dKey]) : String(event.target.value ?? '')
-                commitField(f, raw)
+                const touched = overrideInputDraft[dKey] !== undefined
+                const raw = touched ? String(overrideInputDraft[dKey]) : String(event.target.value ?? '')
+                setOverrideInputDraft((curr: any) => {
+                  if (curr[dKey] === undefined) return curr
+                  const nextDraft = { ...curr }
+                  delete nextDraft[dKey]
+                  return nextDraft
+                })
+                if (touched) commitField(f, raw)
               },
             }),
           )
@@ -3613,13 +3612,7 @@ function renderPage(ctx: any): unknown {
                 for (const f of fields) delete nextDraft[`${scopeKey}::${String(f.key)}`]
                 return nextDraft
               })
-              save(
-                `${scopeKey}::reset`,
-                path,
-                `${label}.breaker`,
-                {},
-                () => {},
-              )
+              onCommit({})
             },
           },
           t.breakerOverrideReset,
@@ -3680,10 +3673,10 @@ function renderPage(ctx: any): unknown {
       : null,
     breakerOverrideControls({
       scopeKey: 'defaultProxy',
-      path: ['defaultProxy', 'breaker'],
       label: 'defaultProxy',
       override: defaultView.breaker as Partial<BreakerConfig> | undefined,
       inherited: globalBreaker,
+      onCommit: next => bindDefault('breaker')(next),
     }),
     profileEntries.length > 0
       ? failoverControls(
@@ -3964,10 +3957,10 @@ function renderPage(ctx: any): unknown {
           : null,
         breakerOverrideControls({
           scopeKey: `profile:${entry.name}`,
-          path: ['proxyProfiles', entry.name, 'breaker'],
           label: entry.name,
           override: entry.value.breaker,
           inherited: globalBreaker,
+          onCommit: next => bindProfile(entry.name, 'breaker')(next),
         }),
       )
     }),
@@ -5437,10 +5430,10 @@ function renderPage(ctx: any): unknown {
             ),
             breakerOverrideControls({
               scopeKey: `route:${row.id}`,
-              path: ['providers', row.id, 'breaker'],
               label: row.id,
               override: route.breaker,
               inherited: mergeBreakerConfigForUi(globalBreaker, endpointState.endpoint?.breaker),
+              onCommit: next => bind(row.id, 'breaker')(next),
             }),
           ),
           )

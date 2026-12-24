@@ -505,4 +505,99 @@ test('route-level breaker override also applies to standbys without their own br
   // Primary tripped at threshold 1 (route override), standby also tripped at threshold 1 (inherited from route override)
   assert.equal(ctx.providerProxyState.circuitBreakers.p.state, 'open')
   assert.equal(ctx.providerProxyState.circuitBreakers.p.hasHealthyStandby, undefined)
+  // Health leaderboard must reflect the same route-inherited breaker threshold on the standby node.
+  const standbyNode = ctx.providerProxyState.nodes.find((n: any) => n.id === 'S1')
+  assert.ok(standbyNode, 'standby node present in leaderboard')
+  assert.equal(standbyNode.breakerState, 'open', 'leaderboard standby inherits route breaker override')
+})
+
+test('circuit breaker manual recovery closes open breaker and ignores stale probe after recovery', () => {
+  let now = 2_000_000
+  const registry = createCircuitBreakerRegistry({ now: () => now })
+  const cfg = { threshold: 2, cooldownMs: 10_000, sampleSize: 6, errorRatePct: 50 }
+
+  registry.recordFailure('node-m', cfg, 'ECONNREFUSED')
+  registry.recordFailure('node-m', cfg, 'ECONNREFUSED')
+  assert.equal(registry.peekState('node-m', cfg), 'open')
+
+  // Manual self-check (no permit argument) closes an open breaker immediately.
+  const recovered = registry.recordSuccess('node-m', cfg)
+  assert.equal(recovered.state, 'closed')
+  assert.equal(recovered.consecutiveFailures, 0)
+
+  // Re-open, enter half-open with probe p1, manually recover before p1 finishes.
+  registry.recordFailure('node-m', cfg, 'ECONNREFUSED')
+  registry.recordFailure('node-m', cfg, 'ECONNREFUSED')
+  now += 10_000
+  const p1 = registry.allowRequest('node-m', cfg)
+  assert.equal(p1.isProbe, true)
+  assert.equal(registry.recordSuccess('node-m', cfg).state, 'closed')
+
+  // Stale p1 failure arriving after circuit is closed must be ignored.
+  const afterStale = registry.recordFailure('node-m', cfg, 'ECONNRESET', p1)
+  assert.equal(afterStale.state, 'closed')
+  assert.equal(afterStale.consecutiveFailures, 0)
+  assert.equal(afterStale.windowTotal, 0)
+})
+
+test('CONNECT 403 does not retry on same proxy and primary 407 + standby down never falls back to direct', async () => {
+  const proxy403 = await startForwardingProxy(403, 403)
+  const proxy407 = await startForwardingProxy(407, 407)
+  const httpsTarget = createHttpsServer({ key: PROXY_TEST_KEY, cert: PROXY_TEST_CERT }, (_req, res) => {
+    res.writeHead(200)
+    res.end('ok')
+  })
+  await new Promise<void>(resolve => httpsTarget.listen(0, '127.0.0.1', resolve))
+  const targetPort = (httpsTarget.address() as any).port
+  const router = acquireFetchRouter()
+  try {
+    const scope403 = {
+      dispatcher: new ProxyAgent({ uri: `http://127.0.0.1:${proxy403.port}` }),
+      decide: () => 'proxy' as const,
+      proxyOrigin: `http://127.0.0.1:${proxy403.port}`,
+      poolKey: 'p403',
+      enableProxyFailover: true,
+      enableFallbackDirect: false,
+      retryAttempts: 2,
+      retryBackoffBaseMs: 1,
+      standbyDispatchers: [],
+      breakerConfig: { threshold: 5, cooldownMs: 30_000, sampleSize: 6, errorRatePct: 50 },
+    }
+    await assert.rejects(() =>
+      router.run(scope403 as any, () => fetch(`https://127.0.0.1:${targetPort}/`, { method: 'GET' })),
+    )
+    assert.equal(proxy403.getConnectHits(), 1, 'CONNECT 403 must not retry on the same proxy')
+
+    // Primary refuses with 407, standby is unreachable (ECONNREFUSED), enableFallbackDirect is true.
+    let fellBackDirect = false
+    const scope407 = {
+      dispatcher: new ProxyAgent({ uri: `http://127.0.0.1:${proxy407.port}` }),
+      decide: () => 'proxy' as const,
+      proxyOrigin: `http://127.0.0.1:${proxy407.port}`,
+      poolKey: 'p407',
+      enableProxyFailover: true,
+      enableFallbackDirect: true,
+      retryAttempts: 1,
+      retryBackoffBaseMs: 1,
+      standbyDispatchers: [
+        {
+          profileId: 'dead-standby',
+          proxyOrigin: 'http://127.0.0.1:1',
+          dispatcher: new ProxyAgent({ uri: 'http://127.0.0.1:1' }),
+        },
+      ],
+      onFallback: () => {
+        fellBackDirect = true
+      },
+      breakerConfig: { threshold: 5, cooldownMs: 30_000, sampleSize: 6, errorRatePct: 50 },
+    }
+    await assert.rejects(() =>
+      router.run(scope407 as any, () => fetch(`https://127.0.0.1:${targetPort}/`, { method: 'GET' })),
+    )
+    assert.equal(fellBackDirect, false, '407 from primary must block direct fallback even when standby is unreachable')
+  } finally {
+    await proxy403.close()
+    await proxy407.close()
+    await new Promise<void>(resolve => httpsTarget.close(() => resolve()))
+  }
 })

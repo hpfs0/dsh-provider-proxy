@@ -9967,3 +9967,67 @@ test('v1.5.2: card, preset and default breaker override inputs write partial ove
     restore()
   }
 })
+
+test('v1.5.2: breaker override edits merge sibling fields, stay visible while debounced, and flush before runTest', async () => {
+  const { mod, restore } = loadBundle(async (url: string) => ({
+    ok: true,
+    status: 200,
+    json: async () =>
+      String(url).includes('/providers')
+        ? { providers: [{ id: 'openai', name: 'OpenAI', live: true }] }
+        : { ok: true, target: 'https://api.ipify.org', targetSource: 'global', viaProxy: true },
+  }))
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        providers: { openai: { enabled: true, protocol: 'http', host: '10.0.0.1', port: 7890 } },
+        breaker: { threshold: 5, cooldownMs: 30000, sampleSize: 6, errorRatePct: 50 },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+    const findBy = (n: any, pred: (x: any) => boolean, out: any[] = []): any[] => {
+      if (!n || typeof n !== 'object') return out
+      if (pred(n)) out.push(n)
+      for (const c of [...(Array.isArray(n) ? n : []), ...(n.children ?? [])]) findBy(c, pred, out)
+      return out
+    }
+
+    // Edit threshold, then cooldownSec BEFORE the 300ms debounce flushes.
+    const thresholdInput = findBy(
+      render(),
+      n => n.type === 'input' && n.props['aria-label'] === 'openai 连续失败阈值',
+    )[0]
+    thresholdInput.props.onChange({ target: { value: '2' } })
+    const afterThreshold = findBy(
+      render(),
+      n => n.type === 'input' && n.props['aria-label'] === 'openai 连续失败阈值',
+    )[0]
+    assert.equal(afterThreshold.props.value, '2', 'threshold must not snap back while save is debounced')
+
+    const cooldownInput = findBy(
+      render(),
+      n => n.type === 'input' && n.props['aria-label'] === 'openai 冷却时间 (秒)',
+    )[0]
+    cooldownInput.props.onChange({ target: { value: '12' } })
+
+    // Trigger runTest immediately: it must flush the pending breaker override write.
+    const testBtn = findBy(
+      render(),
+      n => n.type === 'button' && textsOf(n).some(t => t.includes('测试连接') || t === '测试'),
+    )[0]
+    assert.ok(testBtn, 'test button found')
+    testBtn.props.onClick()
+    await settle()
+    assert.ok(harness.writes.length >= 1, 'runTest flushes pending breaker override write')
+    const flushed = harness.writes[harness.writes.length - 1]
+    assert.deepEqual(flushed.ops[0].path, ['providers', 'openai', 'breaker'])
+    assert.deepEqual(
+      flushed.ops[0].value,
+      { threshold: 2, cooldownMs: 12000 },
+      'both sibling fields must be merged into a single write',
+    )
+  } finally {
+    restore()
+  }
+})

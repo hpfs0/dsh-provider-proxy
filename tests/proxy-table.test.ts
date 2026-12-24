@@ -1308,30 +1308,6 @@ test('v1.5.2: malformed preset or defaultProxy never throws out of createProxyTa
 })
 
 test('v1.5.2: rebuild reuses unchanged RouteEntry dispatchers and retires only changed routes', async () => {
-  const { EventEmitter } = await import('node:events')
-  const { apply } = await import('../lib/index.js')
-  const events = new EventEmitter()
-  let volatileListener: (() => void) | undefined
-  const config: any = {
-    providers: {
-      a: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7891 },
-      b: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7892 },
-    },
-    heartbeatEnabled: false,
-  }
-  const ctx: any = {
-    logger: { info() {}, warn() {} },
-    llm: { listProviders: () => [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] },
-    on: (name: string, fn: any) => {
-      if (name === 'loader/volatile-update') volatileListener = fn
-      events.on(name, fn)
-      return () => events.off(name, fn)
-    },
-    effect: (fn: any) => { fn(); return () => {} },
-  }
-  apply(ctx, config)
-
-  // Replace config for direct table reuse test:
   const p1 = { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7891, testTarget: '' }
   const p2 = { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7892, testTarget: '' }
   const t1 = createProxyTable({ a: p1, b: p2 } as any, {})
@@ -1344,4 +1320,54 @@ test('v1.5.2: rebuild reuses unchanged RouteEntry dispatchers and retires only c
   await t2.entries.get('a')!.dispatcher.close()
   await t2.entries.get('b')!.dispatcher.close()
   await t1.entries.get('a')!.dispatcher.close()
+})
+
+test('v1.5.2: routeEntryBuildKey tracks inherited standby presets and ignores defaultProxy for non-default routes', async () => {
+  const baseProfiles = {
+    Primary: { protocol: 'http', host: '127.0.0.1', port: 7891, enableProxyFailover: true, backupProfileIds: ['Standby'] },
+    Standby: { protocol: 'http', host: '127.0.0.1', port: 7892 },
+  } as any
+  const providers = {
+    viaPreset: { enabled: true, profileId: 'Primary' },
+    own: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7893 },
+    viaDefault: { enabled: true, useDefault: true },
+  } as any
+  const t1 = createProxyTable(providers, {
+    defaultProxy: { protocol: 'http', host: '127.0.0.1', port: 7890 } as any,
+    profiles: baseProfiles,
+  })
+  // Editing unrelated defaultProxy must only rebuild `viaDefault`.
+  const t2 = createProxyTable(providers, {
+    defaultProxy: { protocol: 'http', host: '127.0.0.1', port: 7899 } as any,
+    profiles: baseProfiles,
+    previous: t1.entries,
+    previousKeys: t1.keys,
+  })
+  assert.equal(t2.entries.get('viaPreset')?.dispatcher, t1.entries.get('viaPreset')?.dispatcher)
+  assert.equal(t2.entries.get('own')?.dispatcher, t1.entries.get('own')?.dispatcher)
+  assert.notEqual(t2.entries.get('viaDefault')?.dispatcher, t1.entries.get('viaDefault')?.dispatcher)
+
+  // Editing an INHERITED standby preset must invalidate `viaPreset`.
+  const t3 = createProxyTable(providers, {
+    defaultProxy: { protocol: 'http', host: '127.0.0.1', port: 7899 } as any,
+    profiles: {
+      ...baseProfiles,
+      Standby: { protocol: 'http', host: '127.0.0.1', port: 7895 },
+    },
+    previous: t2.entries,
+    previousKeys: t2.keys,
+  })
+  assert.notEqual(t3.entries.get('viaPreset')?.dispatcher, t2.entries.get('viaPreset')?.dispatcher)
+  assert.equal(t3.entries.get('viaPreset')?.standbyDispatchers[0]?.proxyOrigin, 'http://127.0.0.1:7895')
+
+  const seen = new Set<any>()
+  for (const t of [t1, t2, t3]) {
+    for (const entry of t.entries.values()) {
+      for (const d of [entry.dispatcher, ...entry.standbyDispatchers.map(s => s.dispatcher)]) {
+        if (seen.has(d)) continue
+        seen.add(d)
+        await d.close()
+      }
+    }
+  }
 })

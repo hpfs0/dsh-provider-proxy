@@ -1859,7 +1859,11 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         entry.routeBreakerOverride !== undefined ? 3 : 2,
       )
       for (const standby of entry.standbyDispatchers) {
-        registerNode(standby.profileId, standby.profileId, standby.proxyOrigin, undefined, standby.breaker, 1)
+        const standbyBreaker =
+          entry.routeBreakerOverride !== undefined || standby.breaker !== undefined
+            ? { ...(entry.routeBreakerOverride ?? {}), ...(standby.breaker ?? {}) }
+            : undefined
+        registerNode(standby.profileId, standby.profileId, standby.proxyOrigin, undefined, standbyBreaker, 1)
       }
     }
 

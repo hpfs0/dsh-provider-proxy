@@ -260,17 +260,17 @@ export function createCircuitBreakerRegistry(
         return toSnapshot(nodeKey, rec, cfg)
       }
       // A probe outcome is only authoritative for the probe generation still
-      // in flight; a stale probe must never override a newer cooldown/probe.
+      // in flight; a stale probe must never override a newer cooldown/probe or
+      // pollute a circuit that was already recovered (e.g. by manual self-check).
       if (
         permit?.isProbe &&
-        rec.state === 'half-open' &&
-        permit.permitToken !== undefined &&
-        rec.probeToken !== permit.permitToken
+        (rec.state !== 'half-open' ||
+          (permit.permitToken !== undefined && rec.probeToken !== permit.permitToken))
       ) {
         return toSnapshot(nodeKey, rec, cfg)
       }
 
-      if (rec.state === 'half-open') {
+      if (rec.state === 'half-open' || (rec.state === 'open' && permit === undefined)) {
         rec.state = 'closed'
         rec.consecutiveFailures = 0
         rec.window = []
@@ -305,9 +305,8 @@ export function createCircuitBreakerRegistry(
       }
       if (
         permit?.isProbe &&
-        rec.state === 'half-open' &&
-        permit.permitToken !== undefined &&
-        rec.probeToken !== permit.permitToken
+        (rec.state !== 'half-open' ||
+          (permit.permitToken !== undefined && rec.probeToken !== permit.permitToken))
       ) {
         return toSnapshot(nodeKey, rec, cfg)
       }

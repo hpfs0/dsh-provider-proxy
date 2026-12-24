@@ -26,7 +26,7 @@ import { normalizePartialBreakerConfig } from './schema-defaults.js'
 import { hostMatches, parseHostList } from './host-rules.js'
 import { defaultProxyProblem } from './proxy-address.js'
 import { uniqueBackupProfileIds } from './backup-profile-ids.js'
-import { resolveEndpoint, routeBindingOf, withEndpoint, type ProfileMap } from './presets.js'
+import { resolveEndpoint, resolveFailover, routeBindingOf, withEndpoint, type ProfileMap } from './presets.js'
 import type { DispatcherLike } from './fetch-router.js'
 
 import type { BreakerConfig } from './schema-defaults.js'
@@ -617,11 +617,11 @@ export function routeEntryBuildKey(
   } catch {
     normOwn = { invalid: raw.protocol, host: raw.host, port: raw.port }
   }
-  // Relevant standby preset definitions (raw text is ignored if unreferenced or missing).
-  const standbyIds = Array.isArray((normOwn as { backupProfileIds?: string[] }).backupProfileIds)
-    ? (normOwn as { backupProfileIds: string[] }).backupProfileIds
-    : []
-  const standbyPresets = standbyIds.map(id => {
+  // Include standby preset definitions after failover inheritance (primary preset
+  // or defaultProxy may supply backupProfileIds when the route's own list is empty).
+  const binding = routeBindingOf(raw)
+  const effectiveStandbyIds = resolveFailover(raw, resolved.ok ? resolved.endpoint : undefined).backupProfileIds
+  const standbyPresets = effectiveStandbyIds.map(id => {
     const preset = buildOptions.profiles?.[id]
     if (preset === undefined) return [id, null]
     try {
@@ -632,13 +632,13 @@ export function routeEntryBuildKey(
   })
   return JSON.stringify([
     provider,
-    routeBindingOf(raw),
+    binding,
     raw.enabled === true,
     normOwn,
     resolvedProblem ?? null,
     resolvedEndpoint,
-    // defaultProxy matters only for binding='default'; keep rawNormalizedDefault stable.
-    normalizeDefaultProxyShape(buildOptions.defaultProxy),
+    // defaultProxy matters only for binding='default'; keep unrelated routes stable.
+    binding.kind === 'default' ? normalizeDefaultProxyShape(buildOptions.defaultProxy) : null,
     buildOptions.localDirect !== false,
     buildOptions.bypassAll === true,
     standbyPresets,
