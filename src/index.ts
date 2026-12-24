@@ -514,7 +514,11 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         dispatcher: s.dispatcher,
         proxyOrigin: s.proxyOrigin,
         nodeKey: s.proxyOrigin,
-        breakerConfig: mergeBreakerConfig(globalBreaker, s.breaker),
+        // Standby breaker inherits: global -> route-level breaker override -> standby preset's own breaker.
+        breakerConfig: mergeBreakerConfig(
+          mergeBreakerConfig(globalBreaker, route.routeBreakerOverride),
+          s.breaker,
+        ),
       })),
       enableProxyFailover: route.enableProxyFailover,
       poolRoutingPolicy: plainPoolRoutingPolicy(config),
@@ -1731,6 +1735,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
 
   const buildNodesSnapshot = (): NodeLeaderboardEntry[] => {
     const byOrigin = new Map<string, NodeHealthInput>()
+    const breakerRankByOrigin = new Map<string, number>()
     const globalBreaker = plainBreakerConfig(config)
     const registerNode = (
       id: string,
@@ -1738,11 +1743,15 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       proxyOrigin: string,
       statusHint?: 'unreachable',
       breakerOverride?: Partial<BreakerConfig>,
+      breakerPriority = 0,
     ) => {
       const existing = byOrigin.get(proxyOrigin)
       if (existing !== undefined) {
         if (statusHint === 'unreachable') existing.status = 'unreachable'
-        if (breakerOverride !== undefined) {
+        // Higher priority (route-level override > standby/preset override) wins,
+        // and a lower-priority preset registration never clobbers it.
+        if (breakerOverride !== undefined && breakerPriority >= (breakerRankByOrigin.get(proxyOrigin) ?? 0)) {
+          breakerRankByOrigin.set(proxyOrigin, breakerPriority)
           const breakerSnap = circuitBreaker.snapshot(
             proxyOrigin,
             mergeBreakerConfig(globalBreaker, breakerOverride),
@@ -1756,6 +1765,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         }
         return
       }
+      breakerRankByOrigin.set(proxyOrigin, breakerOverride !== undefined ? breakerPriority : -1)
       const tracked = latencyTracker.snapshot(proxyOrigin)
       const breakerSnap = circuitBreaker.snapshot(
         proxyOrigin,
@@ -1803,9 +1813,10 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         entry.proxyOrigin,
         hbUnreachable,
         entry.breaker,
+        entry.routeBreakerOverride !== undefined ? 3 : 2,
       )
       for (const standby of entry.standbyDispatchers) {
-        registerNode(standby.profileId, standby.profileId, standby.proxyOrigin, undefined, standby.breaker)
+        registerNode(standby.profileId, standby.profileId, standby.proxyOrigin, undefined, standby.breaker, 1)
       }
     }
 
@@ -1825,7 +1836,10 @@ export function apply(ctx: any, config?: ProxyConfig): void {
           s =>
             circuitBreaker.peekState(
               s.proxyOrigin,
-              mergeBreakerConfig(globalBreaker, s.breaker),
+              mergeBreakerConfig(
+                mergeBreakerConfig(globalBreaker, entry.routeBreakerOverride),
+                s.breaker,
+              ),
             ) !== 'open',
         )
         out[entry.provider] = hasHealthyStandby ? { ...snap, hasHealthyStandby: true } : snap

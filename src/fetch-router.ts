@@ -692,6 +692,7 @@ function installSharedRouter(): RouterState {
                 candidate.nodeKey,
                 candidate.breakerConfig,
                 `HTTP_${response.status}`,
+                permit,
               )
               if (signal?.aborted) throw abortError(signal)
               if (snap.state === 'open') {
@@ -731,13 +732,14 @@ function installSharedRouter(): RouterState {
                   : true
               if (responseOk) {
                 tracker.recordSuccess(candidate.nodeKey, elapsedMs, Date.now(), true)
-                breaker.recordSuccess(candidate.nodeKey, candidate.breakerConfig)
+                breaker.recordSuccess(candidate.nodeKey, candidate.breakerConfig, permit)
               } else {
                 tracker.recordFailure(candidate.nodeKey, Date.now(), true)
                 const snap = breaker.recordFailure(
                   candidate.nodeKey,
                   candidate.breakerConfig,
                   `HTTP_${response.status}`,
+                  permit,
                 )
                 if (snap.state === 'open') {
                   if (candidate.kind === 'primary') {
@@ -775,7 +777,7 @@ function installSharedRouter(): RouterState {
           } catch (error: unknown) {
             lastError = error
             if (signal?.aborted) {
-              if (permit.isProbe) breaker.releaseProbe(candidate.nodeKey)
+              if (permit.isProbe) breaker.releaseProbe(candidate.nodeKey, permit.permitToken)
               throw error
             }
             tracker.recordFailure(candidate.nodeKey, Date.now(), true)
@@ -793,6 +795,7 @@ function installSharedRouter(): RouterState {
               candidate.nodeKey,
               candidate.breakerConfig,
               typeof errCode === 'string' ? errCode : undefined,
+              permit,
             )
             if (isAuthFailure) {
               // Proxy refused credentials: retrying the same credentials on the

@@ -76,6 +76,7 @@ interface BreakerRecord {
   window: boolean[]
   openedAt?: number
   probeInFlight: boolean
+  probeToken?: number
   lastError?: string
 }
 
@@ -89,14 +90,21 @@ export interface CircuitBreakerRegistry {
     isProbe: boolean
     state: CircuitBreakerState
     cooldownRemainingMs: number
+    /** Permit token matching the in-flight half-open probe (for probe outcome tracking). */
+    permitToken?: number
   }
-  recordSuccess(nodeKey: string, config?: Partial<BreakerConfig>): CircuitBreakerSnapshot
+  recordSuccess(
+    nodeKey: string,
+    config?: Partial<BreakerConfig>,
+    permit?: { isProbe: boolean; permitToken?: number },
+  ): CircuitBreakerSnapshot
   recordFailure(
     nodeKey: string,
     config?: Partial<BreakerConfig>,
     errorCode?: string,
+    permit?: { isProbe: boolean; permitToken?: number },
   ): CircuitBreakerSnapshot
-  releaseProbe(nodeKey: string): void
+  releaseProbe(nodeKey: string, permitToken?: number): void
   snapshot(nodeKey: string, config?: Partial<BreakerConfig>): CircuitBreakerSnapshot
   allSnapshots(config?: Partial<BreakerConfig>): CircuitBreakerSnapshot[]
   reset(nodeKey?: string): void
@@ -112,6 +120,14 @@ export function createCircuitBreakerRegistry(
 ): CircuitBreakerRegistry {
   const nowFn = options.now ?? (() => Date.now())
   const records = new Map<string, BreakerRecord>()
+  let nextProbeToken = 1
+
+  const startProbe = (rec: BreakerRecord): number => {
+    const token = nextProbeToken++
+    rec.probeInFlight = true
+    rec.probeToken = token
+    return token
+  }
 
   const ensure = (nodeKey: string): BreakerRecord => {
     let rec = records.get(nodeKey)
@@ -219,48 +235,82 @@ export function createCircuitBreakerRegistry(
         }
         const prev = rec.state
         rec.state = 'half-open'
-        rec.probeInFlight = true
+        const permitToken = startProbe(rec)
         emitTransition(nodeKey, prev, rec, cfg, now)
-        return { allowed: true, isProbe: true, state: 'half-open', cooldownRemainingMs: 0 }
+        return { allowed: true, isProbe: true, state: 'half-open', cooldownRemainingMs: 0, permitToken }
       }
 
       // half-open: only 1 concurrent probe request is admitted
       if (rec.probeInFlight) {
         return { allowed: false, isProbe: false, state: 'half-open', cooldownRemainingMs: 0 }
       }
-      rec.probeInFlight = true
-      return { allowed: true, isProbe: true, state: 'half-open', cooldownRemainingMs: 0 }
+      const permitToken = startProbe(rec)
+      return { allowed: true, isProbe: true, state: 'half-open', cooldownRemainingMs: 0, permitToken }
     },
 
-    recordSuccess(nodeKey, config) {
+    recordSuccess(nodeKey, config, permit) {
       const cfg = normalizeBreakerConfig(config)
       const rec = ensure(nodeKey)
       const now = nowFn()
       const prev = rec.state
 
-      if (rec.state === 'half-open' || rec.state === 'open') {
+      // A non-probe request admitted before the circuit opened (or while a probe
+      // is already running) must NOT close an Open/Half-Open breaker.
+      if (permit !== undefined && !permit.isProbe && rec.state !== 'closed') {
+        return toSnapshot(nodeKey, rec, cfg)
+      }
+      // A probe outcome is only authoritative for the probe generation still
+      // in flight; a stale probe must never override a newer cooldown/probe.
+      if (
+        permit?.isProbe &&
+        rec.state === 'half-open' &&
+        permit.permitToken !== undefined &&
+        rec.probeToken !== permit.permitToken
+      ) {
+        return toSnapshot(nodeKey, rec, cfg)
+      }
+
+      if (rec.state === 'half-open') {
         rec.state = 'closed'
         rec.consecutiveFailures = 0
         rec.window = []
         rec.openedAt = undefined
         rec.probeInFlight = false
+        rec.probeToken = undefined
         rec.lastError = undefined
         emitTransition(nodeKey, prev, rec, cfg, now)
         return toSnapshot(nodeKey, rec, cfg)
       }
 
+      if (rec.state === 'open') {
+        return toSnapshot(nodeKey, rec, cfg)
+      }
+
       rec.consecutiveFailures = 0
-      rec.probeInFlight = false
       rec.window.push(true)
       while (rec.window.length > cfg.sampleSize) rec.window.shift()
       return toSnapshot(nodeKey, rec, cfg)
     },
 
-    recordFailure(nodeKey, config, errorCode) {
+    recordFailure(nodeKey, config, errorCode, permit) {
       const cfg = normalizeBreakerConfig(config)
       const rec = ensure(nodeKey)
       const now = nowFn()
       const prev = rec.state
+
+      // A non-probe request admitted before the circuit opened (or while a probe
+      // is already running) must NOT re-open a Half-Open breaker or mutate window.
+      if (permit !== undefined && !permit.isProbe && rec.state !== 'closed') {
+        return toSnapshot(nodeKey, rec, cfg)
+      }
+      if (
+        permit?.isProbe &&
+        rec.state === 'half-open' &&
+        permit.permitToken !== undefined &&
+        rec.probeToken !== permit.permitToken
+      ) {
+        return toSnapshot(nodeKey, rec, cfg)
+      }
 
       if (errorCode !== undefined) rec.lastError = errorCode
 
@@ -268,13 +318,13 @@ export function createCircuitBreakerRegistry(
         rec.state = 'open'
         rec.openedAt = now
         rec.probeInFlight = false
+        rec.probeToken = undefined
         rec.consecutiveFailures += 1
         emitTransition(nodeKey, prev, rec, cfg, now)
         return toSnapshot(nodeKey, rec, cfg)
       }
 
       if (rec.state === 'open') {
-        rec.probeInFlight = false
         return toSnapshot(nodeKey, rec, cfg)
       }
 
@@ -292,15 +342,21 @@ export function createCircuitBreakerRegistry(
         rec.state = 'open'
         rec.openedAt = now
         rec.probeInFlight = false
+        rec.probeToken = undefined
         emitTransition(nodeKey, prev, rec, cfg, now)
       }
       return toSnapshot(nodeKey, rec, cfg)
     },
 
-    releaseProbe(nodeKey) {
+    releaseProbe(nodeKey, permitToken) {
       const rec = records.get(nodeKey)
-      if (rec && rec.state === 'half-open') {
+      if (
+        rec &&
+        rec.state === 'half-open' &&
+        (permitToken === undefined || rec.probeToken === permitToken)
+      ) {
         rec.probeInFlight = false
+        rec.probeToken = undefined
       }
     },
 

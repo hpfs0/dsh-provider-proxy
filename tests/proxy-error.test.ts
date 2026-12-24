@@ -411,3 +411,98 @@ test('self-check and heartbeat classify https CONNECT 407 as proxy-auth / HTTP_4
     await proxy407.close()
   }
 })
+
+test('circuit breaker ignores non-probe inflight outcomes while open and tracks single probe generation', () => {
+  let now = 1_000_000
+  const registry = createCircuitBreakerRegistry({ now: () => now })
+  const cfg = { threshold: 2, cooldownMs: 10_000, sampleSize: 6, errorRatePct: 50 }
+
+  registry.recordFailure('node-c', cfg, 'ECONNREFUSED')
+  registry.recordFailure('node-c', cfg, 'ECONNREFUSED')
+  assert.equal(registry.peekState('node-c', cfg), 'open')
+
+  // Non-probe outcome arriving after open must NOT close the breaker or advance window
+  registry.recordSuccess('node-c', cfg, { isProbe: false })
+  assert.equal(registry.peekState('node-c', cfg), 'open')
+  registry.recordFailure('node-c', cfg, 'ECONNREFUSED', { isProbe: false })
+  assert.equal(registry.snapshot('node-c', cfg).windowTotal, 2)
+
+  // Cooldown elapses -> half-open probe 1 admitted
+  now += 10_000
+  const p1 = registry.allowRequest('node-c', cfg)
+  assert.equal(p1.allowed, true)
+  assert.equal(p1.isProbe, true)
+  assert.equal(registry.allowRequest('node-c', cfg).allowed, false)
+
+  // Non-probe late failure during half-open must not reset cooldown
+  registry.recordFailure('node-c', cfg, 'ECONNREFUSED', { isProbe: false })
+  assert.equal(registry.peekState('node-c', cfg), 'half-open')
+
+  // Non-probe success during half-open must not close it either
+  registry.recordSuccess('node-c', cfg, { isProbe: false })
+  assert.equal(registry.peekState('node-c', cfg), 'half-open')
+
+  // Probe 1 fails -> back to open, nextProbeToken advanced after next cooldown
+  registry.recordFailure('node-c', cfg, 'ECONNREFUSED', p1)
+  assert.equal(registry.peekState('node-c', cfg), 'open')
+  now += 10_000
+  const p2 = registry.allowRequest('node-c', cfg)
+  assert.equal(p2.allowed, true)
+  assert.notEqual(p1.permitToken, p2.permitToken)
+  // Late duplicate release/outcome from stale p1 must not release p2 or close breaker
+  registry.releaseProbe('node-c', p1.permitToken)
+  registry.recordSuccess('node-c', cfg, p1)
+  assert.equal(registry.peekState('node-c', cfg), 'half-open')
+  assert.equal(registry.allowRequest('node-c', cfg).allowed, false)
+  registry.recordSuccess('node-c', cfg, p2)
+  assert.equal(registry.peekState('node-c', cfg), 'closed')
+})
+
+test('route-level breaker override also applies to standbys without their own breaker', async () => {
+  const events = new EventEmitter()
+  const routes = new Map<string, any>()
+  const ctx: any = {
+    logger: { info() {}, warn() {} },
+    llm: { listProviders: () => [{ id: 'p', name: 'P' }] },
+    on: (name: string, fn: any) => { events.on(name, fn); return () => events.off(name, fn) },
+    effect: (fn: any) => { fn(); return () => {} },
+    inject: (deps: string[], cb: any) => {
+      if (deps.includes('webServer')) cb({ webServer: { register: (r: any) => routes.set(r.path, r) } })
+      return () => {}
+    },
+  }
+  apply(ctx, {
+    providers: {
+      p: {
+        enabled: true,
+        protocol: 'http',
+        host: '127.0.0.1',
+        port: 1,
+        breaker: { threshold: 1 },
+        enableProxyFailover: true,
+        backupProfileIds: ['S1'],
+      },
+    },
+    proxyProfiles: {
+      // S1 is also pointed at an unreachable port so its own breaker trips using inherited threshold=1
+      S1: { protocol: 'http', host: '127.0.0.1', port: 2 },
+    },
+    breaker: { threshold: 5, cooldownMs: 60_000, sampleSize: 6, errorRatePct: 50 },
+    localDirect: false,
+  })
+
+  const call = async () => {
+    const listeners = events.rawListeners('llm/stream') as Array<(o: any, n: any) => AsyncIterable<unknown>>
+    const stream = listeners[0](
+      { provider: 'p' },
+      () => (async function* () { const r = await fetch('http://example.invalid/'); yield await r.text() })(),
+    )
+    for await (const _ of stream) {}
+  }
+
+  await assert.rejects(call)
+  await assert.rejects(call)
+  // Primary tripped at threshold 1 (route override), standby also tripped at threshold 1 (inherited from route override)
+  assert.equal(ctx.providerProxyState.circuitBreakers.p.state, 'open')
+  assert.equal(ctx.providerProxyState.circuitBreakers.p.hasHealthyStandby, undefined)
+})

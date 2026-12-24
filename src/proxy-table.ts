@@ -59,6 +59,8 @@ export interface RouteEntry {
   primaryProfileId?: string
   /** Optional per-endpoint circuit breaker override (N28). */
   breaker?: Partial<BreakerConfig>
+  /** Route-level breaker override ONLY (excludes the primary endpoint's preset breaker). */
+  routeBreakerOverride?: Partial<BreakerConfig>
 }
 
 export {
@@ -557,6 +559,7 @@ export function buildRouteEntry(
       standbyDispatchers,
       ...(primaryProfileId !== undefined ? { primaryProfileId } : {}),
       ...(primaryBreaker !== undefined ? { breaker: primaryBreaker } : {}),
+      ...(route.breaker !== undefined ? { routeBreakerOverride: route.breaker } : {}),
     },
   }
 }
