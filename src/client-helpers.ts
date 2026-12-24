@@ -275,13 +275,29 @@ export function redactSensitiveText(text: string, secrets: readonly unknown[] = 
   return safe.length > 500 ? `${safe.slice(0, 500)}…` : safe
 }
 
-/** Values that may be echoed by a failed multi-field write. */
+/** Values that may be echoed by a failed multi-field write (including nested endpoint dictionaries). */
 export function secretsFromOps(ops: readonly any[]): string[] {
   const out: string[] = []
+  const walk = (value: unknown, key?: string, depth = 0): void => {
+    if (depth > 6 || value === null || typeof value !== 'object') {
+      if (key === 'password' && typeof value === 'string' && value.length > 0) out.push(value)
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, undefined, depth + 1)
+      return
+    }
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === 'password' && typeof v === 'string' && v.length > 0) out.push(v)
+      else if (v !== null && typeof v === 'object') walk(v, k, depth + 1)
+    }
+  }
   for (const op of ops) {
     const field = op?.path?.[op.path.length - 1]
     if (field === 'password' && typeof op?.value === 'string' && op.value.length > 0) {
       out.push(op.value)
+    } else {
+      walk(op?.value)
     }
   }
   return out

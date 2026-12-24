@@ -356,7 +356,6 @@ let catalogueSetter: ((catalog: Catalog) => void) | undefined = () => {}
  */
 const CATALOG_REFRESH_MS = 10_000
 let catalogPoll: ReturnType<typeof setInterval> | undefined
-let catalogTouchedAt = 0
 
 function stopCatalogPolling(): void {
   if (catalogPoll !== undefined) {
@@ -367,21 +366,23 @@ function stopCatalogPolling(): void {
 }
 
 function touchCatalogPolling(): void {
-  catalogTouchedAt = Date.now()
   if (catalogPoll !== undefined) return
   catalogPoll = setInterval(() => {
-    if (Date.now() - catalogTouchedAt > CATALOG_REFRESH_MS * 2 + 1_000) {
-      clearInterval(catalogPoll)
-      catalogPoll = undefined
+    if (catalogueSetter === undefined) {
+      stopCatalogPolling()
       return
     }
     void fetchCatalog()
       .then(catalog => catalogueSetter?.(catalog))
       // A failed poll is NOT evidence that the page closed. Keeping the timer
       // alive lets a transient Host outage heal on the next tick instead of
-      // freezing the page on its last successful catalogue forever.
+      // freezing the page on its last successful catalogue forever. Unmount is
+      // handled immediately by the useEffect cleanup calling stopCatalogPolling().
       .catch(() => undefined)
   }, CATALOG_REFRESH_MS)
+  // In non-DOM hosts (tests/Node) an un-unref'd timer would hold the process
+  // open after unmount-less teardown; browsers simply lack `.unref`.
+  ;(catalogPoll as unknown as { unref?: () => void })?.unref?.()
 }
 
 /**
@@ -1421,6 +1422,14 @@ function renderPage(ctx: any): unknown {
       if (use.ok === true) return `${tag} ${t.directTag} ${t.recentOk}${endedAt}${retrySuffix}`
       if (use.ok === false) return `${tag} ${t.directTag} ${t.recentFail}${use.code ?? 'ERROR'}${retrySuffix}`
       return `${tag} ${t.directTag} ${t.recentStarted}${relativeTime(use.startedAt ?? use.at ?? Date.now(), t)}`
+    }
+    if (use.ok === false) {
+      // A fallback attempt that ALSO failed must show why it failed, not hide
+      // behind the fallback warning banner's optimistic wording.
+      if (use.fallback === true || use.code === '[告警: 代理宕机，已降级直连]') {
+        return `${tag} ${t.fallbackFailedText}${use.code && use.code !== '[告警: 代理宕机，已降级直连]' ? ` ${use.code}` : ''}${retrySuffix}`
+      }
+      return `${tag} ${t.recentFail}${use.code ?? 'ERROR'}${retrySuffix}`
     }
     if (typeof use.failoverProfileId === 'string' && use.failoverProfileId.length > 0) {
       const alertMsg = typeof t.failoverAlert === 'function' ? t.failoverAlert(use.failoverProfileId) : `[故障切换: 备用节点 ${use.failoverProfileId}]`
@@ -6212,6 +6221,7 @@ const EN = {
   enableFallbackDirectOffHint: 'Off (default): fail-closed. Errors immediately on proxy failure to prevent IP leaks.',
   fallbackSecurityWarning: '[Notice] When enabled, requests will automatically fallback to direct connection if the proxy is unreachable, which may expose your real IP address to the target service.',
   fallbackAlert: '[Warning: Proxy down, degraded to direct]',
+  fallbackFailedText: '[Proxy down, direct fallback failed]',
   enableProxyFailover: 'Active-Standby Failover',
   enableProxyFailoverHint: 'Automatically try standby preset nodes in order when the primary proxy cannot be reached.',
   backupProfilesLabel: 'Standby Proxy Nodes (Failover in order, up to 3):',
@@ -6519,6 +6529,7 @@ const ZH = {
   enableFallbackDirectOffHint: '关闭（默认）：严格阻断 (Fail-closed)，代理异常时直接报错，避免暴露真实出口 IP。',
   fallbackSecurityWarning: '[注意] 开启后，当代理不可达时将自动回退至本机直连网络，可能会向目标服务暴露你的真实出口 IP。',
   fallbackAlert: '[告警: 代理宕机，已降级直连]',
+  fallbackFailedText: '[告警: 代理宕机且直连降级也失败]',
   enableProxyFailover: '主备代理多节点故障自动切换 (Failover)',
   enableProxyFailoverHint: '开启后，当主代理建连失败时自动按顺序尝试备用预设节点。',
   backupProfilesLabel: '备用代理预设节点（按顺序故障切换，最多 3 个）：',

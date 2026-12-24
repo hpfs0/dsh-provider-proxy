@@ -3095,11 +3095,9 @@ test('the stylesheet is injected at materialization, not at script load', () => 
   }
 })
 
-test('the catalogue is re-polled while the page is open and stops when it goes stale', async () => {
-  // The catalogue is a snapshot once fetched: the hit counter would never move
-  // and a route the Host starts refusing would stay invisible. The page keeps a
-  // poll alive while it renders and cancels it once nothing re-renders it —
-  // a closed panel must not leave a fetch running forever.
+test('the catalogue is re-polled while the page is open and survives quiet periods without renders', async () => {
+  // Unmount now clears the interval immediately via useEffect cleanup; quiet
+  // periods without render (e.g. idle page with zero traffic) must keep polling.
   const real = {
     setInterval: globalThis.setInterval,
     clearInterval: globalThis.clearInterval,
@@ -3121,22 +3119,15 @@ test('the catalogue is re-polled while the page is open and stops when it goes s
     assert.equal(period, 10_000, 'the poll runs at the documented interval')
 
     const fetchesBefore = requested.length
+    clock += 30_000
     await tick()
     await settle()
     assert.ok(
       requested.length > fetchesBefore,
-      'a poll tick re-fetches the catalogue and feeds it to the live setter',
+      'idle period without renders must NOT stop polling',
     )
-
-    // No further render: the page looks closed. The next tick must cancel the
-    // interval instead of fetching again.
-    clock += 30_000
-    await tick()
-    assert.equal(cleared, true, 'a stale page stops the poll')
-    const afterStop = requested.length
-    await tick()
-    assert.equal(requested.length, afterStop, 'a cancelled poll fetches nothing')
-    assert.ok(render(), 'the page still renders normally afterwards')
+    assert.equal(cleared, false, 'poll stays alive until unmount cleanup')
+    assert.ok(render(), 'the page still renders normally')
   } finally {
     globalThis.setInterval = real.setInterval
     globalThis.clearInterval = real.clearInterval
@@ -9805,6 +9796,112 @@ test('v1.5.2: catalog preserves lastUse.direct so direct search is excluded from
     const rateCard = findCardByKey(tree, 'metric-success-rate') ?? findCardByKey(tree, 'metric-rate')
     const rateTexts = rateCard ? textsOf(rateCard).join(' ') : texts.join(' ')
     assert.ok(rateTexts.includes('100% 成功'), `direct failure must not lower proxy success rate, got: ${rateTexts}`)
+  } finally {
+    restore()
+  }
+})
+
+test('v1.5.2: catalogue polling survives consecutive failures with advancing clock and recovers', async () => {
+  const real = {
+    setInterval: globalThis.setInterval,
+    clearInterval: globalThis.clearInterval,
+    now: Date.now,
+  }
+  let tick = () => {}
+  let cleared = false
+  let clock = 1_000_000
+  let calls = 0
+  globalThis.setInterval = fn => { tick = fn; return 1 }
+  globalThis.clearInterval = () => { cleared = true }
+  Date.now = () => clock
+  const { mod, restore } = loadBundle(async () => {
+    calls++
+    if (calls <= 3) throw new Error('host unreachable')
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ providers: [{ id: 'recovered-v2', name: 'recovered-v2', live: true }] }),
+    }
+  })
+  try {
+    const harness = mountPlugin(mod)
+    const [, render] = renderPage(mod, harness)
+    await settle()
+    assert.equal(calls, 1)
+
+    // 3 failed polls at t=+20s, +40s, +60s (advancing clock without successful state updates)
+    for (let i = 0; i < 3; i++) {
+      clock += 20_000
+      tick()
+      await settle()
+      assert.equal(cleared, false, `poll must not self-cancel after failed poll #${i + 1}`)
+    }
+
+    clock += 20_000
+    tick()
+    await settle()
+    assert.ok(textsOf(render()).some(t => t.includes('recovered-v2')), 'polling self-heals once host recovers')
+  } finally {
+    globalThis.setInterval = real.setInterval
+    globalThis.clearInterval = real.clearInterval
+    Date.now = real.now
+    restore()
+  }
+})
+
+
+test('v1.5.2: nested preset password is redacted from save error banner', async () => {
+  const SECRET = 'nested-preset-pw-7788'
+  let captured = ''
+  const { mod, restore } = loadBundle(async url => {
+    if (String(url).includes('/test')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, ms: 5, status: 200, viaProxy: true }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ providers: [{ id: 'openai', name: 'OpenAI', live: true }] }) }
+  })
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        providers: { openai: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7890 } },
+        proxyProfiles: { P1: { protocol: 'http', host: '127.0.0.1', port: 7890, username: 'u', password: SECRET } },
+      },
+    })
+    const origMutate = harness.form.mutate
+    harness.form.mutate = async (ops, revision) => {
+      const text = JSON.stringify(ops)
+      captured += '\n' + text
+      if (text.includes(SECRET)) {
+        
+        throw new Error(`rejected password=${SECRET}`)
+      }
+      return origMutate(ops, revision)
+    }
+    const [, render] = renderPage(mod, harness)
+    const findBy = (n: any, pred: (x: any) => boolean, out: any[] = []): any[] => {
+      if (!n || typeof n !== 'object') return out
+      if (pred(n)) out.push(n)
+      for (const c of [...(Array.isArray(n) ? n : []), ...(n.children ?? [])]) findBy(c, pred, out)
+      return out
+    }
+    const tabs = findBy(render(), n => n.props?.id === 'dsh-proxy-tab-presets')
+    tabs[0].props.onClick()
+    render()
+    // Rename preset P1: rename writes the ENTIRE proxyProfiles dictionary in one mutate,
+    // which nests P1's existing password inside op.value.proxyProfiles.P1.password.
+    const renameBtn = findBy(render(), n => n.type === 'button' && textsOf(n).includes('重命名'))[0]
+    assert.ok(renameBtn, 'rename button found')
+    renameBtn.props.onClick()
+    const afterClick = render()
+    const renameInput = findBy(afterClick, n => n.type === 'input' && n.props.autoFocus === true)[0]
+    assert.ok(renameInput, 'rename input found')
+    renameInput.props.onChange({ target: { value: 'P1-Renamed' } })
+    render()
+    const freshInput = findBy(render(), n => n.type === 'input' && n.props.autoFocus === true)[0]
+    freshInput.props.onKeyDown({ key: 'Enter' })
+    await writeSettle()
+    assert.ok(captured.includes(SECRET), `rename write carrying nested password was attempted, captured=${captured}`)
+    const bannerText = textsOf(render()).join(' ')
+    assert.ok(!bannerText.includes(SECRET), `nested password must not leak into UI banner: ${bannerText}`)
   } finally {
     restore()
   }

@@ -569,7 +569,23 @@ export function apply(ctx: any, config?: ProxyConfig): void {
      * that window left through the exit the user had just replaced — and the
      * diagnostic payload named B as the profileId next to A's endpoint.
      */
-    const presetReady = searchDedicated !== undefined && searchDedicatedProfileId === profileId
+    const currentSearchIdentity =
+      profileId.length > 0 && presetExists
+        ? routeCheckIdentity(
+            effectiveRoute({ enabled: true, profileId }, plainDefaultProxy(config), profiles),
+            plainLocalDirect(config),
+            profiles,
+          )
+        : ''
+    // `presetReady` requires the built dispatcher to match BOTH the preset id
+    // AND its current endpoint fingerprint: editing the preset's host/credential
+    // before the volatile rebuild lands must never route a search through the
+    // old dispatcher.
+    const presetReady =
+      searchDedicated !== undefined &&
+      searchDedicatedProfileId === profileId &&
+      currentSearchIdentity !== '' &&
+      searchDedicatedIdentity === currentSearchIdentity
     const plan = resolveSearchPlan({
       strategy: split.searchProxyStrategy,
       profileId,

@@ -425,3 +425,36 @@ test('direct web.search does not heal web-search heartbeat state and marks lastU
     await new Promise<void>(resolve => targetServer.close(() => resolve()))
   }
 })
+
+test('a search right after preset endpoint edit (same profileId, before rebuild) never uses old dispatcher', async () => {
+  const proxyA = await startRecordingProxy()
+  const proxyB = await startRecordingProxy()
+  try {
+    const profiles: Record<string, any> = {
+      A: { protocol: 'http', host: '127.0.0.1', port: proxyA.port },
+    }
+    const config = {
+      providers: { get: () => ({}) },
+      proxyProfiles: { get: () => profiles },
+      searchProxyStrategy: 'dedicated',
+      searchProxyProfileId: 'A',
+    }
+    const { web } = mount(config as any)
+    await settle()
+    await web.search({ query: 'x' })
+    assert.equal(proxyA.seen.length, 1)
+
+    // Edit preset A's endpoint in place (same profileId 'A') WITHOUT firing volatile rebuild
+    profiles.A = { protocol: 'http', host: '127.0.0.1', port: proxyB.port }
+    await assert.rejects(
+      () => web.search({ query: 'y' }),
+      /正在生效/,
+      'edited preset endpoint before rebuild must block search instead of using stale dispatcher',
+    )
+    assert.equal(proxyA.seen.length, 1, 'stale dispatcher is never used')
+    assert.equal(proxyB.seen.length, 0, 'rebuilt-only dispatcher is not used early either')
+  } finally {
+    await proxyA.close()
+    await proxyB.close()
+  }
+})
