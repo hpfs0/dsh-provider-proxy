@@ -41,6 +41,8 @@ export type LastUse = {
   selectedProfileId?: string
   /** Retry attempts consumed by the request that produced this outcome (N29). */
   retries?: number
+  /** True when the outcome came from a direct (non-proxied) search call. */
+  direct?: boolean
 }
 
 export type HeartbeatState = {
@@ -378,6 +380,7 @@ export async function fetchCatalog(): Promise<Catalog> {
         ...(typeof entry.retries === 'number' && Number.isFinite(entry.retries) && entry.retries > 0
           ? { retries: Math.floor(entry.retries) }
           : {}),
+        ...(entry.direct === true ? { direct: true } : {}),
       }
     }
   }

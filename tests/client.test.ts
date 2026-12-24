@@ -9760,3 +9760,52 @@ test('unmounting settings page clears catalogPoll interval and releases catalogu
     restore()
   }
 })
+
+test('v1.5.2: catalog preserves lastUse.direct so direct search is excluded from proxy success rate and labeled on card', async () => {
+  const now = Date.now()
+  const { mod, restore } = loadBundle(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      providers: [
+        { id: 'openai', name: 'OpenAI', live: true },
+        { id: 'web-search', name: 'Web 搜索', live: true },
+      ],
+      lastUse: {
+        openai: { startedAt: now, at: now, ok: true, code: '200' },
+        'web-search': { startedAt: now, at: now, ok: false, code: 'ECONNREFUSED', direct: true },
+      },
+      search: { strategy: 'direct', plan: 'direct' },
+    }),
+  }))
+  try {
+    const harness = mountPlugin(mod, {
+      providers: {
+        openai: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7890 },
+        'web-search': { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7891 },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+    const tree = render()
+    const texts = textsOf(tree)
+    assert.ok(
+      texts.some(t => t.includes('[直连]') && t.includes('最近失败 ECONNREFUSED')),
+      'direct search lastUse is rendered with the direct tag and real outcome',
+    )
+    const findCardByKey = (node: any, key: string): any => {
+      if (!node || typeof node !== 'object') return null
+      if (node.props?.key === key) return node
+      for (const child of [...(Array.isArray(node) ? node : []), ...(node.children ?? [])]) {
+        const found = findCardByKey(child, key)
+        if (found) return found
+      }
+      return null
+    }
+    const rateCard = findCardByKey(tree, 'metric-success-rate') ?? findCardByKey(tree, 'metric-rate')
+    const rateTexts = rateCard ? textsOf(rateCard).join(' ') : texts.join(' ')
+    assert.ok(rateTexts.includes('100% 成功'), `direct failure must not lower proxy success rate, got: ${rateTexts}`)
+  } finally {
+    restore()
+  }
+})

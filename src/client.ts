@@ -1417,6 +1417,11 @@ function renderPage(ctx: any): unknown {
           : ` · retry ${use.retries}`
         : ''
     const endedAt = relativeTime(use.at ?? use.startedAt ?? Date.now(), t)
+    if (use.direct === true) {
+      if (use.ok === true) return `${tag} ${t.directTag} ${t.recentOk}${endedAt}${retrySuffix}`
+      if (use.ok === false) return `${tag} ${t.directTag} ${t.recentFail}${use.code ?? 'ERROR'}${retrySuffix}`
+      return `${tag} ${t.directTag} ${t.recentStarted}${relativeTime(use.startedAt ?? use.at ?? Date.now(), t)}`
+    }
     if (typeof use.failoverProfileId === 'string' && use.failoverProfileId.length > 0) {
       const alertMsg = typeof t.failoverAlert === 'function' ? t.failoverAlert(use.failoverProfileId) : `[故障切换: 备用节点 ${use.failoverProfileId}]`
       return `${tag} ${alertMsg} (${endedAt})${retrySuffix}`
@@ -6185,6 +6190,7 @@ const EN = {
   testFailed: 'Test failed',
   exitIpLabel: 'exit IP ',
   directLabel: 'direct (not through the proxy)',
+  directTag: '[direct]',
   cachedLabel: 'cached',
   testTargetLabel: 'Target: ',
   targetSourceRoute: " (this card's own target)",
@@ -6491,6 +6497,7 @@ const ZH = {
   testFailed: '测试失败',
   exitIpLabel: '出口 IP ',
   directLabel: '直连（未经过代理）',
+  directTag: '[直连]',
   cachedLabel: '缓存',
   testTargetLabel: '目标 ',
   targetSourceRoute: '（本卡片自检目标）',
