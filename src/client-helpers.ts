@@ -11,7 +11,7 @@ import {
   DEFAULT_BREAKER_CONFIG,
   PROTOCOLS,
   normalizeBreakerConfig,
-  normalizePartialBreakerConfig,
+  normalizePartialBreakerConfig, // re-exported below
   normalizePoolRoutingPolicy,
   type BreakerConfig,
   type DefaultProxyValue as ProfileValue,
@@ -21,7 +21,7 @@ import {
 } from './schema-defaults.js'
 import type { NodeLeaderboardEntry } from './dashboard.js'
 
-export { DEFAULT_BREAKER_CONFIG, normalizeBreakerConfig }
+export { DEFAULT_BREAKER_CONFIG, normalizeBreakerConfig, normalizePartialBreakerConfig }
 export type { BreakerConfig, NodeLeaderboardEntry, PoolRoutingPolicy, ProfileValue, Protocol, RouteValue }
 
 /** The provider rows we know about, and which of them are actually live. */
@@ -483,6 +483,7 @@ export async function fetchCatalog(): Promise<Catalog> {
 }
 
 export function view(route: Partial<RouteValue> | undefined): RouteValue {
+  const breaker = normalizePartialBreakerConfig(route?.breaker)
   return {
     enabled: route?.enabled === true,
     profileId: typeof route?.profileId === 'string' ? route.profileId : '',
@@ -499,6 +500,7 @@ export function view(route: Partial<RouteValue> | undefined): RouteValue {
     testTarget: route?.testTarget ?? '',
     backupProfileIds: Array.isArray(route?.backupProfileIds) ? [...route!.backupProfileIds] : [],
     enableProxyFailover: route?.enableProxyFailover === true,
+    ...(breaker !== undefined ? { breaker } : {}),
   }
 }
 

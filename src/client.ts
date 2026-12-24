@@ -65,6 +65,7 @@ import {
   POOL_ROUTING_POLICIES,
   PROTOCOLS,
   normalizeBreakerConfig,
+  normalizePartialBreakerConfig,
   normalizePoolRoutingPolicy,
 } from './schema-defaults.js'
 import {
@@ -1687,6 +1688,7 @@ function renderPage(ctx: any): unknown {
    */
   const [globalDraft, setGlobalDraft] = (React.useState ?? ((v: any) => [v, () => {}]))({})
   const [breakerInputDraft, setBreakerInputDraft] = (React.useState ?? ((v: any) => [v, () => {}]))({})
+  const [overrideInputDraft, setOverrideInputDraft] = (React.useState ?? ((v: any) => [v, () => {}]))({})
   const editGlobal = (field: string, value: unknown) =>
     setGlobalDraft((current: any) => ({ ...current, [field]: value }))
 
@@ -2321,6 +2323,11 @@ function renderPage(ctx: any): unknown {
         ...options.children,
       ),
     )
+
+  const storedBreaker = normalizeBreakerConfig(snapshot.value?.breaker as Partial<BreakerConfig> | undefined)
+  const globalBreaker = normalizeBreakerConfig(
+    (globalDraft.breaker as Partial<BreakerConfig> | undefined) ?? storedBreaker,
+  )
 
   /**
    * The shared endpoint block, always rendered.
@@ -3480,6 +3487,147 @@ function renderPage(ctx: any): unknown {
     ]
   }
 
+
+  const mergeBreakerConfigForUi = (
+    base: BreakerConfig,
+    extra?: Partial<BreakerConfig>,
+  ): BreakerConfig => normalizeBreakerConfig({ ...base, ...(extra ?? {}) })
+
+  /**
+   * Per-endpoint partial circuit breaker override editor.
+   *
+   * Blank input = inherit from `inherited` (global breaker, or preset/global for
+   * routes). Placeholder shows the effective inherited value live. Reset writes
+   * `{}` (which normalizers turn into `undefined` = full inheritance).
+   */
+  const breakerOverrideControls = (options: {
+    scopeKey: string
+    path: unknown[]
+    label: string
+    override?: Partial<BreakerConfig>
+    inherited: BreakerConfig
+  }): unknown => {
+    const { scopeKey, path, label, override, inherited } = options
+    const current: Partial<BreakerConfig> = override ?? {}
+    const fields: Array<{
+      key: keyof BreakerConfig
+      label: string
+      min: number
+      max: number
+      toMs?: boolean
+    }> = [
+      { key: 'threshold', label: t.breakerThreshold, min: 1, max: 50 },
+      { key: 'cooldownMs', label: t.breakerCooldownSec, min: 1, max: 600, toMs: true },
+      { key: 'sampleSize', label: t.breakerSampleSize, min: 1, max: 100 },
+      { key: 'errorRatePct', label: t.breakerErrorRatePct, min: 0, max: 100 },
+    ]
+    const commitField = (field: (typeof fields)[number], rawValue: string) => {
+      const next: Partial<BreakerConfig> = { ...current }
+      const trimmed = rawValue.trim()
+      const parsed = Number.parseInt(trimmed, 10)
+      if (trimmed === '') {
+        delete next[field.key]
+      } else if (Number.isInteger(parsed)) {
+        const clamped = Math.max(field.min, Math.min(field.max, parsed))
+        next[field.key] = field.toMs ? clamped * 1000 : clamped
+      } else {
+        return
+      }
+      const dKey = `${scopeKey}::${String(field.key)}`
+      setOverrideInputDraft((curr: any) => ({ ...curr, [dKey]: undefined }))
+      save(
+        dKey,
+        path,
+        `${label}.breaker`,
+        next,
+        () => {
+          setOverrideInputDraft((curr: any) => {
+            const nextDraft = { ...curr }
+            delete nextDraft[dKey]
+            return nextDraft
+          })
+        },
+      )
+    }
+    return h(
+      'div',
+      { style: { marginTop: '4px' }, key: `${scopeKey}:breaker-override` },
+      h('span', { className: styles.label, style: { ...S.label, fontSize: '12px' } }, t.breakerOverrideLabel),
+      h('p', { className: styles.hint, style: { ...S.hint, margin: '2px 0 4px' } }, t.breakerOverrideHint),
+      h(
+        'div',
+        { style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } },
+        ...fields.map(f => {
+          const dKey = `${scopeKey}::${String(f.key)}`
+          const storedVal = current[f.key]
+          const inheritedVal = f.toMs
+            ? Math.round(inherited[f.key] / 1000)
+            : inherited[f.key]
+          const displayVal =
+            overrideInputDraft[dKey] !== undefined
+              ? overrideInputDraft[dKey]
+              : storedVal !== undefined
+                ? String(f.toMs ? Math.round(storedVal / 1000) : storedVal)
+                : ''
+          return h(
+            'label',
+            { key: f.key, style: { flex: '1 1 140px', display: 'flex', flexDirection: 'column', gap: '2px' } },
+            h('span', { className: styles.hint, style: { ...S.hint, margin: 0 } }, f.label),
+            h('input', {
+              type: 'number',
+              className: styles.input,
+              style: S.input,
+              min: f.min,
+              max: f.max,
+              placeholder: String(inheritedVal),
+              value: displayVal,
+              'aria-label': `${label} ${f.label}`,
+              onChange: (event: any) => {
+                const raw = String(event.target.value ?? '')
+                setOverrideInputDraft((curr: any) => ({ ...curr, [dKey]: raw }))
+                const parsed = Number.parseInt(raw, 10)
+                if (raw.trim() !== '' && Number.isInteger(parsed) && parsed >= f.min && parsed <= f.max) {
+                  commitField(f, raw)
+                }
+              },
+              onBlur: (event: any) => {
+                const raw = overrideInputDraft[dKey] !== undefined ? String(overrideInputDraft[dKey]) : String(event.target.value ?? '')
+                commitField(f, raw)
+              },
+            }),
+          )
+        }),
+      ),
+      h(
+        'div',
+        { style: { marginTop: '4px' } },
+        h(
+          'button',
+          {
+            type: 'button',
+            className: styles.chip,
+            style: { ...S.chip, fontSize: '11px', padding: '2px 8px' },
+            onClick: () => {
+              setOverrideInputDraft((curr: any) => {
+                const nextDraft = { ...curr }
+                for (const f of fields) delete nextDraft[`${scopeKey}::${String(f.key)}`]
+                return nextDraft
+              })
+              save(
+                `${scopeKey}::reset`,
+                path,
+                `${label}.breaker`,
+                {},
+                () => {},
+              )
+            },
+          },
+          t.breakerOverrideReset,
+        ),
+      ),
+    )
+  }
+
   const defaultBlock = h(
     'div',
     { className: styles.defaultCard, style: S.defaultCard, key: 'default-proxy' },
@@ -3530,6 +3678,13 @@ function renderPage(ctx: any): unknown {
           insecure => bindDefault('proxyTlsRejectUnauthorized')(!insecure),
         )
       : null,
+    breakerOverrideControls({
+      scopeKey: 'defaultProxy',
+      path: ['defaultProxy', 'breaker'],
+      label: 'defaultProxy',
+      override: defaultView.breaker as Partial<BreakerConfig> | undefined,
+      inherited: globalBreaker,
+    }),
     profileEntries.length > 0
       ? failoverControls(
           'default',
@@ -3807,6 +3962,13 @@ function renderPage(ctx: any): unknown {
               entry.name,
             )
           : null,
+        breakerOverrideControls({
+          scopeKey: `profile:${entry.name}`,
+          path: ['proxyProfiles', entry.name, 'breaker'],
+          label: entry.name,
+          override: entry.value.breaker,
+          inherited: globalBreaker,
+        }),
       )
     }),
     ],
@@ -3821,7 +3983,6 @@ function renderPage(ctx: any): unknown {
   const storedPoolRoutingPolicy = normalizePoolRoutingPolicy(
     snapshot.value?.poolRoutingPolicy ?? state.poolRoutingPolicy,
   )
-  const storedBreaker = normalizeBreakerConfig(snapshot.value?.breaker as Partial<BreakerConfig> | undefined)
   const storedBypassAll =
     typeof snapshot.value?.bypassAll === 'boolean'
       ? snapshot.value.bypassAll
@@ -3870,9 +4031,6 @@ function renderPage(ctx: any): unknown {
       : storedRetryBackoffBaseMs
   const globalPoolRoutingPolicy = normalizePoolRoutingPolicy(
     globalDraft.poolRoutingPolicy ?? storedPoolRoutingPolicy,
-  )
-  const globalBreaker = normalizeBreakerConfig(
-    (globalDraft.breaker as Partial<BreakerConfig> | undefined) ?? storedBreaker,
   )
   const globalTestUrlHint = testUrlHint(globalTestUrl, t)
 
@@ -4020,6 +4178,7 @@ function renderPage(ctx: any): unknown {
       setProfileDraft({})
       setGlobalDraft({})
       setBreakerInputDraft({})
+      setOverrideInputDraft({})
       // A self-check result belongs to the configuration it was measured on
       // (the README promises it disappears with that configuration). A restore
       // replaces the configuration wholesale, so every result — live, pending,
@@ -5276,6 +5435,13 @@ function renderPage(ctx: any): unknown {
               }),
               t.testTargetHint,
             ),
+            breakerOverrideControls({
+              scopeKey: `route:${row.id}`,
+              path: ['providers', row.id, 'breaker'],
+              label: row.id,
+              override: route.breaker,
+              inherited: mergeBreakerConfigForUi(globalBreaker, endpointState.endpoint?.breaker),
+            }),
           ),
           )
         }
@@ -6309,6 +6475,9 @@ const EN = {
   nodeRecPoor: 'Poor',
   nodeRecIdle: 'Unmeasured',
   breakerTitle: 'Circuit Breaker',
+  breakerOverrideLabel: 'Circuit breaker override (this scope)',
+  breakerOverrideHint: 'Leave a field blank to inherit the parent value (shown as placeholder). Applies immediately to breaker checks on this route/preset.',
+  breakerOverrideReset: 'Reset override to inherit',
   breakerThreshold: 'Consecutive fail threshold',
   breakerThresholdHint: 'Open the circuit after this many consecutive failures (default 5).',
   breakerCooldownSec: 'Cooldown (seconds)',
@@ -6617,6 +6786,9 @@ const ZH = {
   nodeRecPoor: '较差',
   nodeRecIdle: '待测',
   breakerTitle: '网络熔断器与雪崩防护',
+  breakerOverrideLabel: '熔断参数覆盖（当前作用域）',
+  breakerOverrideHint: '留空表示继承上级配置（输入框占位符显示当前继承值）；保存后立即对该作用域的熔断判定生效。',
+  breakerOverrideReset: '清除覆盖并恢复继承',
   breakerThreshold: '连续失败阈值',
   breakerThresholdHint: '连续失败达到该次数后触发熔断（默认 5 次）。',
   breakerCooldownSec: '冷却时间 (秒)',

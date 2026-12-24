@@ -9906,3 +9906,64 @@ test('v1.5.2: nested preset password is redacted from save error banner', async 
     restore()
   }
 })
+
+test('v1.5.2: card, preset and default breaker override inputs write partial overrides and reset with {}', async () => {
+  const { mod, restore } = loadBundle()
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        providers: { openai: { enabled: true, protocol: 'http', host: '10.0.0.1', port: 7890 } },
+        breaker: { threshold: 5, cooldownMs: 30000, sampleSize: 6, errorRatePct: 50 },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+    const findBy = (n: any, pred: (x: any) => boolean, out: any[] = []): any[] => {
+      if (!n || typeof n !== 'object') return out
+      if (pred(n)) out.push(n)
+      for (const c of [...(Array.isArray(n) ? n : []), ...(n.children ?? [])]) findBy(c, pred, out)
+      return out
+    }
+
+    // 1. Route-level threshold override inside openai's advanced details
+    const routeInput = findBy(
+      render(),
+      n => n.type === 'input' && n.props['aria-label'] === 'openai 连续失败阈值',
+    )[0]
+    assert.ok(routeInput, 'route breaker override threshold input rendered')
+    assert.equal(routeInput.props.placeholder, '5', 'placeholder shows inherited global threshold')
+    routeInput.props.onChange({ target: { value: '2' } })
+    await writeSettle()
+    const lastWrite = harness.writes[harness.writes.length - 1]
+    assert.deepEqual(lastWrite.ops[0].path, ['providers', 'openai', 'breaker'])
+    assert.deepEqual(lastWrite.ops[0].value, { threshold: 2 }, 'only overridden field is written, rest inherit')
+
+    // 2. Preset-level override
+    const tabs = findBy(render(), n => n.props?.id === 'dsh-proxy-tab-presets')
+    tabs[0].props.onClick()
+    render()
+    const defaultInput = findBy(
+      render(),
+      n => n.type === 'input' && n.props['aria-label'] === 'defaultProxy 连续失败阈值',
+    )[0]
+    assert.ok(defaultInput, 'defaultProxy breaker override input rendered')
+    defaultInput.props.onChange({ target: { value: '7' } })
+    await writeSettle()
+    const dw = harness.writes[harness.writes.length - 1]
+    assert.deepEqual(dw.ops[0].path, ['defaultProxy', 'breaker'])
+    assert.deepEqual(dw.ops[0].value, { threshold: 7 })
+
+    // 3. Reset button restores inheritance via {}
+    const resetBtn = findBy(
+      render(),
+      n => n.type === 'button' && textsOf(n).includes('清除覆盖并恢复继承'),
+    )[0]
+    assert.ok(resetBtn, 'reset override button rendered')
+    resetBtn.props.onClick()
+    await writeSettle()
+    const rw = harness.writes[harness.writes.length - 1]
+    assert.deepEqual(rw.ops[0].value, {})
+  } finally {
+    restore()
+  }
+})
