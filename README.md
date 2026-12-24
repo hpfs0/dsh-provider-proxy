@@ -2,6 +2,8 @@
 
 给 **DeepSeek Harness**（`0.2.0-rc.1` – `0.3.x`）用的插件：在 **设置** 里为**每个 provider 单独配置**「这个 provider 要不要走代理」，填写代理类型 + IP/端口。只有被你打开开关的 provider 走代理，其余 provider 和 DSH 的其它流量保持原来的直连路径。
 
+**v1.5.2 (Proxy Tunnel Errors, Breaker Concurrency & Performance)** 是 v1.5.1 之后的可靠性、熔断并发安全与性能优化补丁：修复 HTTP/HTTPS 代理 407 与 CONNECT 隧道 5xx/连接失败不能即时切备用（且 407 绝不降级直连）、熔断器在途请求/半开探测竞态复位、重试退避绕过熔断复检、目录轮询连续失败后自停、直连搜索统计未在前端隔离、畸形预设中断全表构建等问题；单路由熔断覆盖现在继承到无自定义覆盖的备用节点并在健康榜按优先级展示；设置页补齐路由/预设/默认代理局部 `breaker` 覆盖编辑器；优化 rebuild 连接池复用（未变路由保留 keep-alive 连接）与前端按模式/展开状态惰性构造子树。Schema v5 不变。
+
 **v1.5.1 (Reliability, DSH 0.3.x Compatibility & Performance Fixes)** 是 v1.5.0 的可靠性修复与兼容补丁：支持单路由 `breaker` 覆盖及局部参数继承并持久化到 Schema v5；修复 5xx/407 熔断切换、故障节点迟滞排序、直连 `web.search` 心跳/统计污染、备用预设变更路由指纹失效、健康榜共享节点熔断覆盖及观测窗口跨机时钟偏差；修复前端 `errorRatePct: 0`/亚秒冷却/备份恢复防抖竞争并兼容 DSH `0.3.0-rc.2`（`engines.dsh: >=0.2.0-rc.1 <0.4.0` 与 `ConfigForm.mutate === false`）；同时优化前端单帧预计算、卸载清理轮询闭包与自检临时路由跳过备用连接池构造。
 
 **v1.5.0 (HA Part 2: Latency-Aware Routing & Circuit Breaker)** 在 v1.4.x 主备容灾与智能重试的基础上，补齐多节点自适应调度与雪崩防护：
@@ -178,6 +180,8 @@ dsh plugin --profile web add dsh-provider-proxy
 - **Closed**：正常转发，统计连续失败次数与滑动窗口错误率；
 - **Open**：窗口内连续失败 $\ge 5$ 或样本 $\ge 6$ 且错误率 $> 50\%$ 时熔断开启。冷却期内**不向故障节点发起任何 TCP/TLS 外呼**，立即快速失败（优先跳过到健康备用节点 $\rightarrow$ 启用 `enableFallbackDirect` 且可重放时降级直连 $\rightarrow$ 否则抛出 `CIRCUIT_OPEN`）；
 - **Half-Open**：冷却时间到期后仅放行 **1 个** 试点请求（并发请求继续快速失败）；试点成功复位 `Closed`，失败则重置冷却时间退回 `Open`。
+- **单路由 / 预设 / 默认代理覆盖**：支持在 `providers.<id>.breaker`、`proxyProfiles.<name>.breaker`、`defaultProxy.breaker` 写入局部参数（例如 `{ threshold: 2 }`），未填字段继承上级（路由级覆盖继承顺序：全局 `breaker` → 端点预设 `breaker` → 路由 `breaker`；备用节点继承顺序：全局 → 路由级 `breaker` 覆盖 → 备用预设自身 `breaker`）。v1.5.2 起可直接在卡片「高级」、预设卡片与默认代理块中编辑或一键恢复继承。
+- **代理侧失败分类与切换（v1.5.2）**：代理认证失败（HTTP 407，含 CONNECT 隧道的 407）立即尝试切换健康备用，同一代理不重试 407，且**绝不**因 407 自动降级为直连；代理隧道 5xx（CONNECT 502/503/504）与代理连接失败按代理侧故障立即计入熔断并按策略切换/重试（幂等请求）。在途的非探测请求不会误关闭已打开的熔断器或干扰半开单探测。
 - **术语严格区分**：熔断器告警与卡片徽章固定使用 `熔断保护触发` / `[已熔断（冷却中 Ns）]` / `[半开探测中]`，绝不与心跳监测的 `心跳失联` 或 `降级直连` 混用。
 
 ### 故障容灾自动降级（1.0.0 / 1.2.0 边界收窄）
@@ -332,7 +336,8 @@ Host catalog 是否列出某个 provider（`live`）不影响已保存路由的�
 
 每个 `providers.<id>` 除原有的 `enabled` / `useDefault` 等字段外，0.9.0 起还接受 `profileId`（默认 `''`），1.4.0 起新增：
 - `backupProfileIds`（`string[]`，默认 `[]`）：备用代理预设列表，主节点故障时按序自动接管，最多 3 个；
-- `enableProxyFailover`（`boolean`，默认 `false`）：主备自动切换总开关。
+- `enableProxyFailover`（`boolean`，默认 `false`）：主备自动切换总开关；
+- `breaker`（可选局部对象，默认继承）：路由级熔断参数覆盖，支持 `threshold` / `cooldownMs` / `sampleSize` / `errorRatePct` 任意子集；`defaultProxy` 与 `proxyProfiles.<name>` 也接受同结构字段。
 `profileId` 非空时该路由的传输字段整体取自 `proxyProfiles[profileId]`，并优先于 `useDefault`；
 Failover 开关与备用链也会从该端点继承，目标域名规则与自检目标始终是卡片自己的。
 

@@ -131,27 +131,41 @@ test('a search that never fetches releases its dispatcher claim on rebuild', asy
     closes += 1
     return (originalClose as any).apply(this, args)
   }
+  const secondProxy = await startRecordingProxy()
+  const providerState: Record<string, any> = {
+    'web-search': { enabled: true, protocol: 'http', host: '127.0.0.1', port: proxy.port },
+  }
+  const cfg = { providers: { get: () => providerState } }
   let mounted: any
   try {
-    mounted = mount(webSearchRoute(proxy.port), NoFetchWeb)
+    mounted = mount(cfg, NoFetchWeb)
     await settle()
     await mounted.web.search({ query: 'x' })
 
-    const before = closes
+    // A no-op rebuild (unchanged settings) must REUSE the live route entry and NOT close its pool.
     const rebuild = mounted.listeners.find(listener => listener.event === 'loader/volatile-update')
     assert.ok(rebuild, 'the rebuild hook is registered')
+    const beforeNoop = closes
+    await Promise.resolve(rebuild.fn())
+    await settle()
+    assert.equal(closes, beforeNoop, 'unchanged route keeps its warm connection pool on no-op rebuild')
+
+    // A real endpoint change retires the previous generation after the claim is released.
+    providerState['web-search'] = { ...providerState['web-search'], port: secondProxy.port }
+    const before = closes
     await Promise.resolve(rebuild.fn())
     await settle()
     await settle()
 
     assert.ok(
       closes > before,
-      'the retired dispatcher must close: the run scope released its claim even though no fetch happened',
+      'the retired dispatcher must close after config change: the run scope released its claim even though no fetch happened',
     )
   } finally {
     for (const dispose of mounted?.disposers ?? []) dispose()
     ;(ProxyAgent.prototype as any).close = originalClose
     await proxy.close()
+    await secondProxy.close()
   }
 })
 
