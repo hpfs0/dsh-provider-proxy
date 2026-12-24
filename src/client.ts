@@ -2430,35 +2430,6 @@ function renderPage(ctx: any): unknown {
   // Precompute merged route views, endpoint states and problem messages ONCE per
   // render (after `profileValueOf` and `defaultView` are initialized) so the
   // filter toolbar, card list and dashboard share the exact result.
-  const rowRouteState = new Map<
-    string,
-    {
-      route: RouteValue
-      endpointState: ReturnType<typeof cardEndpoint>
-      problemText: string | undefined
-      routeState: 'proxied' | 'direct' | 'rejected'
-    }
-  >()
-  const effectiveConfigured: Record<string, RouteValue> = {}
-  const effectiveProblems: Record<string, string | undefined> = { ...problems }
-  for (const row of rows) {
-    const route = view(mergedConfigured[row.id])
-    effectiveConfigured[row.id] = route
-    const endpointState = cardEndpoint(route)
-    const recorded = problems[row.id]
-    const problemText =
-      recorded !== undefined
-        ? recorded
-        : route.enabled
-          ? cardProblemText(endpointState)
-          : undefined
-    if (route.enabled && problemText !== undefined && !effectiveProblems[row.id]) {
-      effectiveProblems[row.id] = problemText
-    }
-    const routeState: 'proxied' | 'direct' | 'rejected' =
-      route.enabled && problemText !== undefined ? 'rejected' : route.enabled ? 'proxied' : 'direct'
-    rowRouteState.set(row.id, { route, endpointState, problemText, routeState })
-  }
   const failoverProfileProblem = (id: string): string | undefined => {
     const profile = profileValueOf(id)
     if (profile === undefined) return t.failoverMissing
@@ -2468,7 +2439,7 @@ function renderPage(ctx: any): unknown {
    * The standby chain this card will ACTUALLY use, after preset/default
    * inheritance and the same skip rules the Host applies.
    */
-  const effectiveFailoverOf = (route: RouteValue) => {
+  const computeFailover = (route: RouteValue) => {
     const endpointState = cardEndpoint(route)
     const resolved = resolveFailover(route, endpointState.endpoint)
     const binding = endpointState.binding
@@ -2510,8 +2481,40 @@ function renderPage(ctx: any): unknown {
       inherited: !usesOwnConfig && (resolved.enabled || resolved.backupProfileIds.length > 0),
     }
   }
-  const failoverNote = (route: RouteValue): unknown => {
-    const state = effectiveFailoverOf(route)
+  const rowRouteState = new Map<
+    string,
+    {
+      route: RouteValue
+      endpointState: ReturnType<typeof cardEndpoint>
+      problemText: string | undefined
+      routeState: 'proxied' | 'direct' | 'rejected'
+      failover: ReturnType<typeof computeFailover>
+    }
+  >()
+  const effectiveConfigured: Record<string, RouteValue> = {}
+  const effectiveProblems: Record<string, string | undefined> = { ...problems }
+  for (const row of rows) {
+    const route = view(mergedConfigured[row.id])
+    effectiveConfigured[row.id] = route
+    const endpointState = cardEndpoint(route)
+    const recorded = problems[row.id]
+    const problemText =
+      recorded !== undefined
+        ? recorded
+        : route.enabled
+          ? cardProblemText(endpointState)
+          : undefined
+    if (route.enabled && problemText !== undefined && !effectiveProblems[row.id]) {
+      effectiveProblems[row.id] = problemText
+    }
+    const routeState: 'proxied' | 'direct' | 'rejected' =
+      route.enabled && problemText !== undefined ? 'rejected' : route.enabled ? 'proxied' : 'direct'
+    const failover = computeFailover(route)
+    rowRouteState.set(row.id, { route, endpointState, problemText, routeState, failover })
+  }
+  const effectiveFailoverOf = (route: RouteValue) => computeFailover(route)
+  const failoverNote = (route: RouteValue, precomputed?: ReturnType<typeof computeFailover>): unknown => {
+    const state = precomputed ?? effectiveFailoverOf(route)
     if (!state.resolved.enabled) {
       if (state.resolved.backupProfileIds.length === 0) return null
       return h(
@@ -4871,17 +4874,6 @@ function renderPage(ctx: any): unknown {
         // Built once and either rendered (this route carries its own address) or
         // replaced by a one-line note (it inherits the shared default), so a card
         // can never show an input that does not apply to it.
-        const endpointFields = renderEndpointFields({
-          endpoint: route,
-          onFieldChange: (fieldName, value) => bind(row.id, fieldName)(value),
-          onPasteUrl: parts => applyCardUrl(row.id, parts),
-          passwordVisible: passwordVisible[row.id] === true,
-          onTogglePassword: () => togglePassword(row.id),
-          portPlaceholder: '7890',
-          hostHint: t.hostHint,
-          protocolHint: route.protocol === 'socks5' ? t.socks5Hint : undefined,
-          passwordHint: route.protocol === 'socks5' ? t.passwordHint : t.passwordHintProxy,
-        })
         // The pill describes the ROUTE, never provider availability: a saved
         // route can outlive the Host directory, and whether that directory lists
         // it must not make the proxy switch read as "offline" or "proxied".
@@ -4903,7 +4895,19 @@ function renderPage(ctx: any): unknown {
             : route.enabled
               ? { className: styles.pillOn, style: { ...S.pill, ...S.pillOn }, text: t.on }
               : { className: styles.pillLive, style: { ...S.pill, ...S.pillLive }, text: t.off }
-        const cardSection = h(
+        const buildCardSection = () => {
+        const endpointFields = renderEndpointFields({
+          endpoint: route,
+          onFieldChange: (fieldName, value) => bind(row.id, fieldName)(value),
+          onPasteUrl: parts => applyCardUrl(row.id, parts),
+          passwordVisible: passwordVisible[row.id] === true,
+          onTogglePassword: () => togglePassword(row.id),
+          portPlaceholder: '7890',
+          hostHint: t.hostHint,
+          protocolHint: route.protocol === 'socks5' ? t.socks5Hint : undefined,
+          passwordHint: route.protocol === 'socks5' ? t.passwordHint : t.passwordHintProxy,
+        })
+          return h(
           'section',
           {
             className: rejected ? styles.cardRejected : route.enabled ? styles.cardActive : styles.card,
@@ -5083,9 +5087,9 @@ function renderPage(ctx: any): unknown {
                 )
               : null,
           boundProfile.length > 0 || useDefault || profileEntries.length === 0
-            ? failoverNote(route)
+            ? failoverNote(route, failoverState)
             : null,
-          effectiveFailoverOf(route).resolved.enabled
+          failoverState.resolved.enabled
             ? h(
                 'div',
                 {
@@ -5273,7 +5277,8 @@ function renderPage(ctx: any): unknown {
               t.testTargetHint,
             ),
           ),
-        )
+          )
+        }
 
         const isExpanded = expandedCards[row.id] === true
         /**
@@ -5282,7 +5287,8 @@ function renderPage(ctx: any): unknown {
          */
         const failoverProfileId = lastUse[row.id]?.failoverProfileId
         const activeTakeover = typeof failoverProfileId === 'string' && failoverProfileId.length > 0
-        const compactFailover = effectiveFailoverOf(route)
+        const failoverState = computed.failover
+        const compactFailover = failoverState
         let endpointText =
           endpointState.missingProfile !== undefined
             ? `${t.profileBindingPrefix}${endpointState.missingProfile}${t.profileMissingOption}`
@@ -5299,7 +5305,7 @@ function renderPage(ctx: any): unknown {
             ? t.failoverStandbyTakingOver(primaryName, failoverProfileId)
             : `${primaryName}（主） / ${failoverProfileId}（备用接管中）`
         }
-        const compactRowElement = h(
+        const buildCompactRowElement = () => h(
           'section',
           {
             className: rejected ? styles.compactRowRejected : route.enabled ? styles.compactRowActive : styles.compactRow,
@@ -5451,11 +5457,12 @@ function renderPage(ctx: any): unknown {
         )
 
         if (viewMode === 'compact') {
+          const compactRow = buildCompactRowElement()
           return isExpanded
-            ? h('div', { key: `compact-wrap:${row.id}` }, compactRowElement, cardSection)
-            : compactRowElement
+            ? h('div', { key: `compact-wrap:${row.id}` }, compactRow, buildCardSection())
+            : compactRow
         }
-        return cardSection
+        return buildCardSection()
       })
   body.unshift(...missingCards)
 
