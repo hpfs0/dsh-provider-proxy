@@ -625,7 +625,10 @@ function installSharedRouter(): RouterState {
       }
     }
 
-    const swrrPoolKey = `${active.poolKey ?? primaryNodeKey}\u0000${rawCandidates.map(c => c.nodeKey).join('\u0000')}`
+    // Key SWRR state by logical pool (provider route) and policy only: stale
+    // node keys are pruned inside selectCandidates on each selection, so changing
+    // pool membership or failover toggles cannot leak orphaned pool maps.
+    const swrrPoolKey = `${active.poolKey ?? primaryNodeKey}${policy}`
     const candidates = tracker.selectCandidates(policy, swrrPoolKey, rawCandidates)
 
     let isFallback = false

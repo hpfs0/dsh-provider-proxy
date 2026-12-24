@@ -260,6 +260,7 @@ function plainSearchSplit(config: ProxyConfig | undefined): SearchSplitConfig {
 export function apply(ctx: any, config?: ProxyConfig): void {
   const router = acquireFetchRouter()
   let current = new Map<string, RouteEntry>()
+  let currentBuildKeys = new Map<string, string>()
   /**
    * The settings identity each live route was built from, keyed by provider.
    *
@@ -1518,9 +1519,17 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     // traffic through the very proxy the emergency switch had just bypassed, and
     // the card still reported "proxied" while real traffic went direct.
     const bypassAll = plainBypassAll(config)
-    const next = createProxyTable(providers, { defaultProxy, profiles, localDirect, bypassAll })
     const previous = current
+    const next = createProxyTable(providers, {
+      defaultProxy,
+      profiles,
+      localDirect,
+      bypassAll,
+      previous,
+      previousKeys: currentBuildKeys,
+    })
     current = next.entries
+    currentBuildKeys = next.keys
     problems = next.problems
 
     const collectOrigins = (entry: RouteEntry | undefined, target: Set<string>): void => {
@@ -1569,6 +1578,12 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         enabled: raw?.enabled === true,
       })
       const token = decision.token === 'new' ? nextRouteToken++ : routeStates.get(provider)!.token
+      // Collect previous origins for cleanup on ANY transport change, including
+      // a route that is currently disabled (so an old origin's breaker/latency
+      // state cannot linger and resurface when re-enabled or renamed back).
+      if (previous.get(provider) !== undefined && current.get(provider) !== previous.get(provider)) {
+        collectOrigins(previous.get(provider), originsToMaybeReset)
+      }
       if (decision.clearLastUse) {
         lastUse.delete(provider)
         primaryFailures.delete(provider)
@@ -1657,9 +1672,12 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     }
 
     pruneCheckCache()
-    // Retire the previous table only after the new one is live, so an in-flight
-    // stream keeps a dispatcher that still works.
-    retireTable(previous)
+    // Retire only entries that were REPLACED (or removed): an entry carried over
+    // unchanged keeps its live keep-alive connection pool.
+    for (const [provider, entry] of previous) {
+      if (current.get(provider) !== entry) retireRouteDispatchers(entry)
+    }
+    previous.clear()
     return Promise.resolve()
   }
 

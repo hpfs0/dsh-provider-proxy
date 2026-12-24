@@ -22,10 +22,11 @@ import {
   type DefaultProxyValue,
   type ProviderProxyRouteValue,
 } from './config.js'
+import { normalizePartialBreakerConfig } from './schema-defaults.js'
 import { hostMatches, parseHostList } from './host-rules.js'
 import { defaultProxyProblem } from './proxy-address.js'
 import { uniqueBackupProfileIds } from './backup-profile-ids.js'
-import { resolveEndpoint, withEndpoint, type ProfileMap } from './presets.js'
+import { resolveEndpoint, routeBindingOf, withEndpoint, type ProfileMap } from './presets.js'
 import type { DispatcherLike } from './fetch-router.js'
 
 import type { BreakerConfig } from './schema-defaults.js'
@@ -585,6 +586,73 @@ export function buildRouteEntry(
   }
 }
 
+/**
+ * Deterministic key of every input consumed by {@link buildRouteEntry} for one
+ * provider. Two rebuilds producing the same key yield an equivalent
+ * {@link RouteEntry} (same dispatcher options, standby list, decide and
+ * breaker), so the previous entry and its warm connections can be reused.
+ */
+export function routeEntryBuildKey(
+  provider: string,
+  raw: Partial<ProviderProxyRouteValue>,
+  buildOptions: Pick<RouteBuildOptions, 'defaultProxy' | 'profiles' | 'localDirect' | 'bypassAll'>,
+): string {
+  const resolved = resolveEndpoint(provider, raw, buildOptions.defaultProxy, buildOptions.profiles)
+  let resolvedEndpoint: unknown = null
+  let resolvedProblem: string | undefined
+  if (resolved.ok) {
+    if (resolved.endpoint !== undefined) {
+      try {
+        resolvedEndpoint = normalizeDefaultProxy(resolved.endpoint)
+      } catch {
+        resolvedEndpoint = 'unparsable'
+      }
+    }
+  } else {
+    resolvedProblem = resolved.problem
+  }
+  let normOwn: unknown
+  try {
+    normOwn = normalizeRoute(provider, raw, { requireEnabled: false })
+  } catch {
+    normOwn = { invalid: raw.protocol, host: raw.host, port: raw.port }
+  }
+  // Relevant standby preset definitions (raw text is ignored if unreferenced or missing).
+  const standbyIds = Array.isArray((normOwn as { backupProfileIds?: string[] }).backupProfileIds)
+    ? (normOwn as { backupProfileIds: string[] }).backupProfileIds
+    : []
+  const standbyPresets = standbyIds.map(id => {
+    const preset = buildOptions.profiles?.[id]
+    if (preset === undefined) return [id, null]
+    try {
+      return [id, normalizeDefaultProxy(preset)]
+    } catch {
+      return [id, 'unparsable']
+    }
+  })
+  return JSON.stringify([
+    provider,
+    routeBindingOf(raw),
+    raw.enabled === true,
+    normOwn,
+    resolvedProblem ?? null,
+    resolvedEndpoint,
+    // defaultProxy matters only for binding='default'; keep rawNormalizedDefault stable.
+    normalizeDefaultProxyShape(buildOptions.defaultProxy),
+    buildOptions.localDirect !== false,
+    buildOptions.bypassAll === true,
+    standbyPresets,
+  ])
+}
+
+function normalizeDefaultProxyShape(raw: Partial<DefaultProxyValue>): unknown {
+  try {
+    return normalizeDefaultProxy(raw)
+  } catch {
+    return 'unparsable-default'
+  }
+}
+
 /** Everything the table build needs beyond the routes themselves. */
 export interface ProxyTableOptions {
   /** The shared endpoint a route may opt into with `useDefault`. */
@@ -597,6 +665,10 @@ export interface ProxyTableOptions {
    */
   localDirect?: boolean
   bypassAll?: boolean
+  /** Previous generation's entries; unchanged routes reuse their live dispatchers. */
+  previous?: Map<string, RouteEntry>
+  /** Keys matching `previous` from the build that produced it. */
+  previousKeys?: Map<string, string>
 }
 
 /**
@@ -614,9 +686,10 @@ export interface ProxyTableOptions {
 export function createProxyTable(
   config: { readonly [provider: string]: Partial<ProviderProxyRouteValue> } | undefined,
   options: ProxyTableOptions = {},
-): { entries: Map<string, RouteEntry>; problems: Map<string, string> } {
+): { entries: Map<string, RouteEntry>; problems: Map<string, string>; keys: Map<string, string> } {
   const entries = new Map<string, RouteEntry>()
   const problems = new Map<string, string>()
+  const keys = new Map<string, string>()
   let normalizedDefault: DefaultProxyValue
   try {
     normalizedDefault = normalizeDefaultProxy(options.defaultProxy)
@@ -645,6 +718,13 @@ export function createProxyTable(
     if (raw?.enabled !== true) continue
     if (problems.has(provider)) continue
     try {
+      const nextKey = routeEntryBuildKey(provider, raw, buildOptions)
+      keys.set(provider, nextKey)
+      const prior = options.previous?.get(provider)
+      if (prior !== undefined && options.previousKeys?.get(provider) === nextKey) {
+        entries.set(provider, prior)
+        continue
+      }
       const built = buildRouteEntry(provider, raw, buildOptions)
       if (!built.ok) problems.set(provider, built.problem)
       else entries.set(provider, built.entry)
@@ -656,7 +736,7 @@ export function createProxyTable(
     }
   }
 
-  return { entries, problems }
+  return { entries, problems, keys }
 }
 
 /** Close every dispatcher, ignoring individual failures. */

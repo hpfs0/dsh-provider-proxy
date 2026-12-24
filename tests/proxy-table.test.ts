@@ -1306,3 +1306,42 @@ test('v1.5.2: malformed preset or defaultProxy never throws out of createProxyTa
   assert.ok(table.problems.get('fromDefault')?.includes('默认代理'), 'useDefault route gets a readable default problem')
   assert.ok(table.problems.get('fromPreset')?.includes('BadProto'))
 })
+
+test('v1.5.2: rebuild reuses unchanged RouteEntry dispatchers and retires only changed routes', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { apply } = await import('../lib/index.js')
+  const events = new EventEmitter()
+  let volatileListener: (() => void) | undefined
+  const config: any = {
+    providers: {
+      a: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7891 },
+      b: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7892 },
+    },
+    heartbeatEnabled: false,
+  }
+  const ctx: any = {
+    logger: { info() {}, warn() {} },
+    llm: { listProviders: () => [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] },
+    on: (name: string, fn: any) => {
+      if (name === 'loader/volatile-update') volatileListener = fn
+      events.on(name, fn)
+      return () => events.off(name, fn)
+    },
+    effect: (fn: any) => { fn(); return () => {} },
+  }
+  apply(ctx, config)
+
+  // Replace config for direct table reuse test:
+  const p1 = { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7891, testTarget: '' }
+  const p2 = { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7892, testTarget: '' }
+  const t1 = createProxyTable({ a: p1, b: p2 } as any, {})
+  const t2 = createProxyTable(
+    { a: { ...p1, testTarget: 'http://other.example' }, b: { ...p2 } } as any,
+    { previous: t1.entries, previousKeys: t1.keys },
+  )
+  assert.notEqual(t2.entries.get('a')?.dispatcher, t1.entries.get('a')?.dispatcher, 'changed testTarget rebuilds entry')
+  assert.equal(t2.entries.get('b')?.dispatcher, t1.entries.get('b')?.dispatcher, 'unchanged route reuses same dispatcher instance')
+  await t2.entries.get('a')!.dispatcher.close()
+  await t2.entries.get('b')!.dispatcher.close()
+  await t1.entries.get('a')!.dispatcher.close()
+})

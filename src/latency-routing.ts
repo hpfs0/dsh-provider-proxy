@@ -146,6 +146,12 @@ export function createLatencyTracker(): LatencyTracker {
 
     deleteStats(nodeKey) {
       statsMap.delete(nodeKey)
+      // Also drop orphan SWRR pool states that reference this node and have no
+      // healthy members left (or clean the member from every pool state).
+      for (const [poolKey, poolState] of swrrWeights) {
+        poolState.delete(nodeKey)
+        if (poolState.size === 0) swrrWeights.delete(poolKey)
+      }
     },
 
     snapshot(nodeKey) {
