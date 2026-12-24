@@ -16,7 +16,7 @@ export interface HeartbeatState {
 
 import { fetch as undiciFetch } from 'undici'
 
-import { acquireFetchRouter, causesOf, type DispatcherLike } from './fetch-router.js'
+import { acquireFetchRouter, causesOf, isProxyAuthError, type DispatcherLike } from './fetch-router.js'
 import {
   buildRouteEntry,
   closeTable,
@@ -813,8 +813,33 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       error instanceof Error ? error.message : String(error),
       rawTarget,
     )
-    if (names.includes('TimeoutError') || names.includes('AbortError')) {
+    if (isProxyAuthError(error)) {
+      return { kind: 'proxy-auth', error: `代理要求认证（HTTP 407）：${message}` }
+    }
+    if (names.includes('TimeoutError') || (names.includes('AbortError') && !viaProxy)) {
       return { kind: 'timeout', error: `超时（${TEST_TIMEOUT_MS / 1000}s）：代理或目标无响应` }
+    }
+    const proxyTunnelStatus = messages
+      .map(text => /^Proxy response \((\d+)\) !== 200 when HTTP Tunneling/.exec(text)?.[1])
+      .find((s): s is string => s !== undefined)
+    if (viaProxy && proxyTunnelStatus !== undefined) {
+      return {
+        kind: Number(proxyTunnelStatus) >= 500 ? 'proxy-unreachable' : 'proxy-refused',
+        error: `代理拒绝隧道连接（HTTP ${proxyTunnelStatus}）：${message}`,
+      }
+    }
+    if (
+      names.includes('ProxyConnectionError') ||
+      names.includes('SecureProxyConnectionError') ||
+      codes.includes('UND_ERR_PRX_CONN') ||
+      codes.includes('UND_ERR_PRX_TLS')
+    ) {
+      return viaProxy
+        ? { kind: 'proxy-unreachable', error: `代理连接失败（${codes.includes('UND_ERR_PRX_TLS') ? 'UND_ERR_PRX_TLS' : 'UND_ERR_PRX_CONN'}）：${message}` }
+        : { kind: 'target', error: `目标不可达：${message}` }
+    }
+    if (names.includes('ConnectTimeoutError') || codes.includes('UND_ERR_CONNECT_TIMEOUT')) {
+      return { kind: 'timeout', error: `超时（连接超时）：代理或目标无响应` }
     }
     const connectivity = ['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNRESET', 'EAI_AGAIN']
     const code = connectivity.find(candidate => codes.includes(candidate))
@@ -825,6 +850,9 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     }
     if (names.includes('ProxyAuthentication') || messages.some(text => text.includes('407'))) {
       return { kind: 'proxy-auth', error: `代理要求认证（HTTP 407）：${message}` }
+    }
+    if (names.includes('TimeoutError') || names.includes('AbortError')) {
+      return { kind: 'timeout', error: `超时（${TEST_TIMEOUT_MS / 1000}s）：代理或目标无响应` }
     }
     return { kind: 'target', error: `请求失败：${message}` }
   }
@@ -877,7 +905,14 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         return String(status)
       }
     }
+    if (isProxyAuthError(error)) return 'HTTP_407'
     const chain = causesOf(error)
+    for (const node of chain) {
+      const message = (node as { message?: unknown }).message
+      if (typeof message !== 'string') continue
+      const tunnelMatch = /^Proxy response \((\d+)\) !== 200 when HTTP Tunneling/.exec(message)
+      if (tunnelMatch !== null) return `HTTP_${tunnelMatch[1]}`
+    }
     const names = chain
       .map(node => (node as { name?: unknown }).name)
       .filter((name): name is string => typeof name === 'string')
@@ -1224,6 +1259,10 @@ export function apply(ctx: any, config?: ProxyConfig): void {
           (checkToken === undefined || routeStates.get(provider)?.token === checkToken)
         ) {
           latencyTracker.recordFailure(route.proxyOrigin, Date.now(), false)
+          // A proxy-side transport/auth failure already answers the question
+          // about THIS proxy hop; other targets would only repeat it (and
+          // double-count latencyTracker failures for one check).
+          if (outcome.kind === 'proxy-unreachable' || outcome.kind === 'proxy-refused') break
         }
         // 407 is about the PROXY, not the target: another candidate would ask the
         // same question and get the same answer.
@@ -2253,6 +2292,8 @@ export {
   canReplayRequest,
   kNativeFetch,
   isNetworkFailoverError,
+  isProxyAuthError,
+  proxyErrorStatus,
   isIdempotentRequest,
   fullJitterBackoff,
 } from './fetch-router.js'

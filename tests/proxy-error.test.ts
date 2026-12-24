@@ -1,0 +1,413 @@
+const PROXY_TEST_KEY = `-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCvDQlsWF727/Dm
+k8Wtej//60XfX4u6SS6dlwx0drrjCLCNKX9l0fmaUOPVetnqNqjxyjYlOKrTz1bn
+TJ/12/t4anOBoCmR62rN9WiMf42wQfu9InnMbTgVcNBLEHea+KCs1L5CpSWYVhA2
+2/j2OkOZ6QGlTnOKQ6WrDVl0VzT2OPKLMJaoQH4/i35OWvVMdKaoHbLSSrxsJUKy
+/Fqljhqw41mRpXbpGApQ61PEGd104hohmJgPPtpcNw3prAXBxIzDwilMjN16I4ND
+62mu1VB5Hf+FYSO53RULdsF1k2+ocWWRn9vVZeCun1KEtzmyTY13jv95A5H0pBjQ
+QZLt9e5xAgMBAAECggEAHx0JljzU0D5QiqMsSQvIEVQ/jJbeboNwaik9WPv7drwG
+KWj9UFs0arXC8SBPWD5T4/oFirMaReB9+UmYyunJNhtxoVIW4W0/BBGA/ivzwqbP
+uEvG60tkYwc0torcP2q+oEmF8bGJz5xIcH/DrfwoJNSR6tBZX/NrIE6UnkWbz8F+
+ktvpzaa8VauWXK2aMPI70z1VI9AIe4Wf6RiaUYNGTNxeOUAjReEd0/DwH86QK4rU
+WzlyQFCZw29xAtmo1k/UP8Ae7uEfTuYyzD1FEDVZQ2R6h2nxZLN9fYTwFSr3v4Ks
+yiRzUHWMzJFeXuGrKFpr0qCLHrt3q87sf/I3KxEjOwKBgQDxF+wbxN83Z3Blikjo
+v2fe0JknUlW65sj5Ts5M+34qE57Fx/p70tccdgNt8Z1/FGq9UpM8T2mXK/Fzds8X
+L2zGpx/PN2TKn2zka7sdms4cv3m1iqwp0J1bp73vQGqgvoQPtHhPUihh+Ey7W82H
+b9SgWsqcdZk0PVoYry2OOBMRkwKBgQC538eUqngwKnd3N7FUrb4TIsv5G3lbPbwe
+hSrNeksEtZqSXh14Sjtadu0geUE3xZJitVWFNA/lRMtCEotyoe6USb64YuNkIteM
+frfu3OlbmObN6PuoowByrZanz8GNAUeIoowd791qn1/3AeF3DYzBtOJpu3XqyrFX
+SDyTGAHSawKBgQDayCqqyG0HigalHmgrTgakXAefd0f045ldI/ZyRYaoCEX8lQzp
+cNtkKHPUQX365Dw4scaK5EWduXLSpO4ozBCZ9O8Yy9vbQ/E9F8Ylh2WjEN8Rr1Ws
+XHNvyTjC9GHOnRSaa9sBoDylKv32x8grL4B0Q++5K75reYFZBR8CAEDNoQKBgB0a
+00+OGd/A5o/+YoAV7ItmiXXqPWhyFEDbLUabfZ+xKBD/N7IcPYr+0EajdfjbsP5P
+0qJW8p491W31JWy/unHx0jFhGqYVZpcTSI3YfZngKVPYxX80dt9+GvcP6wi/SIo2
+maYeZxdI+WfeHYXc00uJnWJc/ivTrU0zfHiz66UdAoGAAzXHRJ7IyxL2YP1JTAtL
+B9VckvBo1EVo3twFu3OHY4bl5iWkxYNpyxydJXQy7wo+XxvHD7E8YhBMUnpCLFVy
+u4d6dtAEzFKQqCxLi0Ew3JtDqEI0//zvXgDkrXdTXpipYefb/LzfuJ9R7m5JpotI
+03FxWQYIg3lYjhnw0jy6Pm4=
+-----END PRIVATE KEY-----`
+
+const PROXY_TEST_CERT = `-----BEGIN CERTIFICATE-----
+MIIDCTCCAfGgAwIBAgIUJy8KWAz/ZJHscHIOUvjskEAVee8wDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJMTI3LjAuMC4xMB4XDTI2MTEwMzAzMDMzMloXDTM2MTAz
+MTAzMDMzMlowFDESMBAGA1UEAwwJMTI3LjAuMC4xMIIBIjANBgkqhkiG9w0BAQEF
+AAOCAQ8AMIIBCgKCAQEArw0JbFhe9u/w5pPFrXo//+tF31+LukkunZcMdHa64wiw
+jSl/ZdH5mlDj1XrZ6jao8co2JTiq089W50yf9dv7eGpzgaApketqzfVojH+NsEH7
+vSJ5zG04FXDQSxB3mvigrNS+QqUlmFYQNtv49jpDmekBpU5zikOlqw1ZdFc09jjy
+izCWqEB+P4t+Tlr1THSmqB2y0kq8bCVCsvxapY4asONZkaV26RgKUOtTxBnddOIa
+IZiYDz7aXDcN6awFwcSMw8IpTIzdeiODQ+tprtVQeR3/hWEjud0VC3bBdZNvqHFl
+kZ/b1WXgrp9ShLc5sk2Nd47/eQOR9KQY0EGS7fXucQIDAQABo1MwUTAdBgNVHQ4E
+FgQUMaRG+Me1lwOZkNKkiP/4NdDZlxgwHwYDVR0jBBgwFoAUMaRG+Me1lwOZkNKk
+iP/4NdDZlxgwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAPZqT
+O3ObUR41kheLhhNth1+CI1VseWvWQSH1Rh8yBMxB/gTfWBKNIeo37Bcp5v2KCyUt
+XlzYOWl9VO2opjHKCQdOCmuH2PpwtiUUZOVvp0QxB86cEfy8gH+/tZtEEN/fczEc
+MRY3CT4SK2opNCYW7PTH8b5JdsogCG6Uut8KfSYAN1gseo5NYc+83Q2pNCSN5oAL
+cfME9v7qcs76FhurWN2GFNwlzaUXGV/HIhCw9pK0EUzRMxiFwU2BHAP1FMWSAsWj
+deRifJcbtYCnby8/rhKHKiQ1qyWdePFZcUgO9q4TAB5wNpoiWRc6SarFJOabPyAu
+C2b0aS7vNvZnYQWCYQ==
+-----END CERTIFICATE-----`
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer, request as httpRequest } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import { connect as tcpConnect } from 'node:net'
+import { EventEmitter } from 'node:events'
+import { ProxyAgent } from 'undici'
+
+import {
+  acquireFetchRouter,
+  apply,
+  createCircuitBreakerRegistry,
+  isNetworkFailoverError,
+  isProxyAuthError,
+  proxyErrorStatus,
+} from '../lib/index.js'
+
+/**
+ * Real HTTP forward proxy that can refuse CONNECT with any status, and forwards
+ * absolute-form requests and CONNECT 200 tunnels to the target origin.
+ */
+async function startForwardingProxy(connectStatus = 200, httpStatus = connectStatus) {
+  let hits = 0
+  let connectHits = 0
+  const server = createServer((req, res) => {
+    hits += 1
+    if (httpStatus !== 200) {
+      res.writeHead(httpStatus, { 'proxy-authenticate': httpStatus === 407 ? 'Basic realm="proxy"' : undefined })
+      res.end('{}')
+      return
+    }
+    try {
+      const target = new URL(req.url ?? '')
+      const upstream = httpRequest(
+        {
+          hostname: target.hostname,
+          port: target.port,
+          path: target.pathname + target.search,
+          method: req.method,
+          headers: req.headers,
+        },
+        up => {
+          res.writeHead(up.statusCode ?? 502, up.headers)
+          up.pipe(res)
+        },
+      )
+      upstream.on('error', () => {
+        res.writeHead(502)
+        res.end()
+      })
+      req.pipe(upstream)
+    } catch {
+      res.writeHead(400)
+      res.end()
+    }
+  })
+  server.on('connect', (req, clientSocket, head) => {
+    connectHits += 1
+    if (connectStatus !== 200) {
+      const body = '{}'
+      clientSocket.write(
+        `HTTP/1.1 ${connectStatus} Refused\r\nProxy-Authenticate: Basic realm="proxy"\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      )
+      clientSocket.end()
+      return
+    }
+    const [host, portStr] = (req.url ?? '').split(':')
+    const upstreamSocket = tcpConnect(Number(portStr), host, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head?.length) upstreamSocket.write(head)
+      upstreamSocket.pipe(clientSocket)
+      clientSocket.pipe(upstreamSocket)
+    })
+    upstreamSocket.on('error', () => clientSocket.destroy())
+    clientSocket.on('error', () => upstreamSocket.destroy())
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+  const port = (server.address() as { port: number }).port
+  return {
+    port,
+    getHits: () => hits,
+    getConnectHits: () => connectHits,
+    close: () =>
+      new Promise<void>(resolve => {
+        server.closeAllConnections?.()
+        server.close(() => resolve())
+      }),
+  }
+}
+
+async function startOrigin(https: boolean) {
+  let hits = 0
+  const server = https
+    ? createHttpsServer({ key: PROXY_TEST_KEY, cert: PROXY_TEST_CERT }, (_req, res) => {
+        hits += 1
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"via":"origin"}')
+      })
+    : createServer((_req, res) => {
+        hits += 1
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"via":"origin"}')
+      })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+  const port = (server.address() as { port: number }).port
+  return {
+    url: `${https ? 'https' : 'http'}://127.0.0.1:${port}/v1/chat`,
+    getHits: () => hits,
+    close: () =>
+      new Promise<void>(resolve => {
+        server.closeAllConnections?.()
+        server.close(() => resolve())
+      }),
+  }
+}
+
+async function startStandbyProxy() {
+  let hits = 0
+  const server = createServer((req, res) => {
+    hits += 1
+    // Answer absolute-form HTTP directly as a stand-in upstream so proxy
+    // failover can be proven without origin certificates for plain HTTP.
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{"via":"standby"}')
+  })
+  server.on('connect', (req, clientSocket) => {
+    hits += 1
+    const [host, portStr] = (req.url ?? '').split(':')
+    const upstreamSocket = tcpConnect(Number(portStr), host, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      upstreamSocket.pipe(clientSocket)
+      clientSocket.pipe(upstreamSocket)
+    })
+    upstreamSocket.on('error', () => clientSocket.destroy())
+    clientSocket.on('error', () => upstreamSocket.destroy())
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+  const port = (server.address() as { port: number }).port
+  return {
+    port,
+    getHits: () => hits,
+    close: () =>
+      new Promise<void>(resolve => {
+        server.closeAllConnections?.()
+        server.close(() => resolve())
+      }),
+  }
+}
+
+test('proxyErrorStatus / isProxyAuthError / isNetworkFailoverError classify undici proxy refusals', () => {
+  const e407Http = new TypeError('fetch failed', {
+    cause: Object.assign(new Error('Proxy Authentication Required (407)'), {
+      name: 'InvalidArgumentError',
+      code: 'UND_ERR_INVALID_ARG',
+    }),
+  })
+  assert.equal(proxyErrorStatus(e407Http), 407)
+  assert.equal(isProxyAuthError(e407Http), true)
+  assert.equal(isNetworkFailoverError(e407Http), true)
+
+  const e407Connect = new TypeError('fetch failed', {
+    cause: Object.assign(new Error('Proxy response (407) !== 200 when HTTP Tunneling'), {
+      name: 'AbortError',
+      code: 'UND_ERR_ABORTED',
+    }),
+  })
+  assert.equal(proxyErrorStatus(e407Connect), 407)
+  assert.equal(isProxyAuthError(e407Connect), true)
+  assert.equal(isNetworkFailoverError(e407Connect), true)
+
+  const e502Connect = new TypeError('fetch failed', {
+    cause: Object.assign(new Error('Proxy response (502) !== 200 when HTTP Tunneling'), {
+      name: 'AbortError',
+      code: 'UND_ERR_ABORTED',
+    }),
+  })
+  assert.equal(proxyErrorStatus(e502Connect), 502)
+  assert.equal(isProxyAuthError(e502Connect), false)
+  assert.equal(isNetworkFailoverError(e502Connect), true)
+
+  const prx = new TypeError('fetch failed', {
+    cause: Object.assign(new Error('Proxy Connection failed'), {
+      name: 'ProxyConnectionError',
+      code: 'UND_ERR_PRX_CONN',
+    }),
+  })
+  assert.equal(isNetworkFailoverError(prx), true)
+
+  const timeout = new DOMException('The operation timed out.', 'TimeoutError')
+  assert.equal(isNetworkFailoverError(timeout), false)
+  assert.equal(proxyErrorStatus(timeout), undefined)
+})
+
+test('router fails over on first 407 (http & https CONNECT) and never degrades 407 to direct', async () => {
+  const originHttp = await startOrigin(false)
+  const originHttps = await startOrigin(true)
+  const badProxy = await startForwardingProxy(407)
+  const goodProxy = await startStandbyProxy()
+  const router = acquireFetchRouter()
+  const badAgent = new ProxyAgent({ uri: `http://127.0.0.1:${badProxy.port}`, requestTls: { rejectUnauthorized: false } } as never)
+  const goodAgent = new ProxyAgent({ uri: `http://127.0.0.1:${goodProxy.port}`, requestTls: { rejectUnauthorized: false } } as never)
+
+  try {
+    let expectedBadAttempts = 0
+    for (const origin of [originHttp, originHttps]) {
+      const breaker = createCircuitBreakerRegistry()
+      expectedBadAttempts += 1
+      const res = (await router.run(
+        {
+          dispatcher: badAgent,
+          primaryNodeKey: `p407-${origin.url}`,
+          enableProxyFailover: true,
+          enableFallbackDirect: true,
+          retryAttempts: 3,
+          circuitBreaker: breaker,
+          breakerConfig: { threshold: 5, cooldownMs: 30_000, sampleSize: 6, errorRatePct: 50 },
+          standbyDispatchers: [{ profileId: 'good', dispatcher: goodAgent, nodeKey: `good-${origin.url}` }],
+        },
+        () => fetch(origin.url),
+      )) as Response
+      assert.equal(res.status, 200)
+      // For https CONNECT, standby tunnels to originHttps; for http absolute-form, standby answers itself.
+      if (origin === originHttp) {
+        const body = (await res.json()) as { via: string }
+        assert.equal(body.via, 'standby')
+      } else {
+        const body = (await res.json()) as { via: string }
+        assert.equal(body.via, 'origin')
+      }
+      assert.equal(breaker.snapshot(`p407-${origin.url}`).lastError, 'HTTP_407')
+      assert.equal(
+        badProxy.getHits() + badProxy.getConnectHits(),
+        expectedBadAttempts,
+        'one attempt per target, no auth retry',
+      )
+      assert.equal(originHttp.getHits(), 0, 'must never degrade 407 to direct origin')
+    }
+
+    await assert.rejects(
+      () =>
+        router.run(
+          {
+            dispatcher: badAgent,
+            enableFallbackDirect: true,
+            retryAttempts: 2,
+          },
+          () => fetch(originHttp.url),
+        ) as Promise<Response>,
+    )
+    assert.equal(originHttp.getHits(), 0, '407 without standby must not leak direct to origin')
+    assert.equal(
+      badProxy.getHits() + badProxy.getConnectHits(),
+      expectedBadAttempts + 1,
+      '407 without standby is attempted once (never retried with same bad credentials)',
+    )
+  } finally {
+    await badAgent.close()
+    await goodAgent.close()
+    router.release()
+    await badProxy.close()
+    await goodProxy.close()
+    await originHttp.close()
+    await originHttps.close()
+  }
+})
+
+test('router fails over on first CONNECT 502/503/504 from proxy to https target', async () => {
+  const originHttps = await startOrigin(true)
+  const goodProxy = await startStandbyProxy()
+  const router = acquireFetchRouter()
+  const goodAgent = new ProxyAgent({ uri: `http://127.0.0.1:${goodProxy.port}`, requestTls: { rejectUnauthorized: false } } as never)
+
+  try {
+    for (const status of [502, 503, 504]) {
+      const badProxy = await startForwardingProxy(status)
+      const badAgent = new ProxyAgent({ uri: `http://127.0.0.1:${badProxy.port}`, requestTls: { rejectUnauthorized: false } } as never)
+      try {
+        const res = (await router.run(
+          {
+            dispatcher: badAgent,
+            primaryNodeKey: `tunnel-${status}`,
+            enableProxyFailover: true,
+            retryAttempts: 0,
+            breakerConfig: { threshold: 5, cooldownMs: 30_000, sampleSize: 6, errorRatePct: 50 },
+            standbyDispatchers: [{ profileId: 'good', dispatcher: goodAgent, nodeKey: `good-${status}` }],
+          },
+          () => fetch(originHttps.url),
+        )) as Response
+        assert.equal(res.status, 200)
+        const expectedOriginHits = status === 502 ? 1 : status === 503 ? 2 : 3
+        assert.equal(
+          originHttps.getHits(),
+          expectedOriginHits,
+          `CONNECT ${status} must reach origin once via standby (never direct or retried on bad proxy)`,
+        )
+      } finally {
+        await badAgent.close()
+        await badProxy.close()
+      }
+    }
+  } finally {
+    await goodAgent.close()
+    router.release()
+    await goodProxy.close()
+    await originHttps.close()
+  }
+})
+
+test('self-check and heartbeat classify https CONNECT 407 as proxy-auth / HTTP_407', async () => {
+  const proxy407 = await startForwardingProxy(407)
+  const events = new EventEmitter()
+  const routes = new Map<string, any>()
+  const ctx: any = {
+    logger: { info() {}, warn() {} },
+    llm: { listProviders: () => [], listConfigurableProviders: () => [] },
+    on: (name: string, fn: any) => {
+      events.on(name, fn)
+      return () => events.off(name, fn)
+    },
+    effect: (fn: any) => {
+      fn()
+      return () => {}
+    },
+    inject: (deps: string[], cb: any) => {
+      if (deps.includes('webServer')) cb({ webServer: { register: (r: any) => routes.set(r.path, r) } })
+      return () => {}
+    },
+  }
+  apply(ctx, {
+    providers: { p: { enabled: true, protocol: 'http', host: '127.0.0.1', port: proxy407.port } },
+    localDirect: false,
+    heartbeatEnabled: true,
+    testUrl: 'https://api.deepseek.com/v1/models',
+  })
+
+  const post = (payload: unknown) =>
+    new Promise<any>(resolve => {
+      routes.get('/dsh-provider-proxy/test').handler(
+        {
+          method: 'POST',
+          on(ev: string, cb: any) {
+            if (ev === 'data') cb(Buffer.from(JSON.stringify(payload)))
+            if (ev === 'end') queueMicrotask(cb)
+            return this
+          },
+        },
+        { writeHead() {}, end(text: string) { resolve(JSON.parse(text)) } },
+      )
+    })
+
+  try {
+    const check = await post({ provider: 'p' })
+    assert.equal(check.ok, false)
+    assert.equal(check.kind, 'proxy-auth', `expected proxy-auth, got ${JSON.stringify(check)}`)
+    assert.match(check.error, /407/)
+
+    await ctx.providerProxyState.triggerHeartbeatCycle()
+    await new Promise(r => setTimeout(r, 20))
+    const hb = ctx.providerProxyState.heartbeat.p
+    assert.ok(hb, 'heartbeat state recorded')
+    assert.equal(hb.error, 'HTTP_407', `heartbeat error must be HTTP_407, got ${hb.error}`)
+  } finally {
+    await proxy407.close()
+  }
+})

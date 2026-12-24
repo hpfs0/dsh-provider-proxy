@@ -135,6 +135,67 @@ export function isNetworkFailoverError(error: unknown): boolean {
   // `AbortError` are NOT listed: both come from the caller's own abort signal.
   if (names.some(n => n === 'ConnectTimeoutError')) return true
   if (messages.some(m => m.includes('ECONNREFUSED') || m.includes('ETIMEDOUT') || m.includes('ConnectTimeoutError'))) return true
+  // Proxy-side failures raised before the target ever sees a request:
+  // - ProxyConnectionError (UND_ERR_PRX_CONN): undici wraps a socket reset/DNS
+  //   failure during CONNECT establishment in this non-recoverable error;
+  // - "Proxy response (<status>) !== 200 when HTTP Tunneling": the proxy refused
+  //   CONNECT (407/502/503/504/...), surfaced by undici as RequestAbortedError
+  //   (code UND_ERR_ABORTED) — distinguish it from caller aborts by its message;
+  // - "Proxy Authentication Required (407)" (http:// target via ProxyAgent).
+  if (codes.some(c => PROXY_TUNNEL_CODES.includes(c))) return true
+  if (names.some(n => n === 'ProxyConnectionError' || n === 'ProxyAuthenticationError')) return true
+  if (messages.some(isProxyTunnelMessage)) return true
+  return false
+}
+
+const PROXY_TUNNEL_CODES = ['UND_ERR_PRX_CONN', 'UND_ERR_PRX_TLS']
+
+function isProxyTunnelMessage(message: string): boolean {
+  return (
+    /^Proxy response \(\d+\) !== 200 when HTTP Tunneling/.test(message) ||
+    message.includes('Proxy Authentication Required') ||
+    message.includes('Proxy-Authorization') ||
+    message.includes('Proxy Connection failed')
+  )
+}
+
+/**
+ * Extract the HTTP status of a proxy refusal from an undici error chain, when
+ * the proxy answered with a status code instead of forwarding the request:
+ * - http:// via ProxyAgent + 407 -> `InvalidArgumentError("Proxy Authentication Required (407)")`;
+ * - https:// CONNECT via ProxyAgent -> `AbortError("Proxy response (407) !== 200 when HTTP Tunneling")`.
+ * Returns `undefined` when the failure is not a proxy status refusal.
+ */
+export function proxyErrorStatus(error: unknown): number | undefined {
+  if (error === null || typeof error !== 'object') return undefined
+  for (const node of causesOf(error)) {
+    const message = (node as { message?: unknown }).message
+    if (typeof message !== 'string') continue
+    const tunnelMatch = /^Proxy response \((\d+)\) !== 200 when HTTP Tunneling/.exec(message)
+    if (tunnelMatch !== null) {
+      const status = Number.parseInt(tunnelMatch[1], 10)
+      if (Number.isInteger(status) && status >= 100 && status <= 599) return status
+    }
+    if (
+      message.includes('Proxy Authentication Required (407)') ||
+      (message.includes('Proxy') && message.includes('(407)'))
+    ) {
+      return 407
+    }
+  }
+  return undefined
+}
+
+/** Whether an error represents the proxy demanding authentication (HTTP 407). */
+export function isProxyAuthError(error: unknown): boolean {
+  if (proxyErrorStatus(error) === 407) return true
+  if (error === null || typeof error !== 'object') return false
+  for (const node of causesOf(error)) {
+    const name = (node as { name?: unknown }).name
+    if (name === 'ProxyAuthenticationError' || name === 'ProxyAuthentication') return true
+    const message = (node as { message?: unknown }).message
+    if (typeof message === 'string' && /\b407\b/.test(message) && /proxy/i.test(message)) return true
+  }
   return false
 }
 
@@ -591,7 +652,22 @@ function installSharedRouter(): RouterState {
           continue
         }
 
+        let firstAttemptOnCandidate = true
         while (true) {
+          // A retry after backoff must respect a breaker that tripped (from a
+          // concurrent request) during the wait — Open means zero outbound calls.
+          if (!firstAttemptOnCandidate) {
+            const nowSnap = breaker.snapshot(candidate.nodeKey, candidate.breakerConfig)
+            if (nowSnap.state === 'open') {
+              lastError = new CircuitBreakerOpenError(candidate.nodeKey, nowSnap.cooldownRemainingMs)
+              if (candidate.kind === 'primary') {
+                setPrimaryFailed()
+                primaryFailedThisCall = true
+              }
+              break
+            }
+          }
+          firstAttemptOnCandidate = false
           let retry5xxDelay: number | undefined
           const attemptStarted = performance.now()
           try {
@@ -703,15 +779,65 @@ function installSharedRouter(): RouterState {
               throw error
             }
             tracker.recordFailure(candidate.nodeKey, Date.now(), true)
-            const errCode =
-              (error as { code?: unknown } | null | undefined)?.code ??
-              (error as { name?: unknown } | null | undefined)?.name
+            const proxyStatus = proxyErrorStatus(error)
+            const isAuthFailure = proxyStatus === 407 || isProxyAuthError(error)
+            const errCode = isAuthFailure
+              ? 'HTTP_407'
+              : proxyStatus !== undefined
+                ? `HTTP_${proxyStatus}`
+                : causesOf(error)
+                    .map(n => (n as { code?: unknown }).code)
+                    .find((c): c is string => typeof c === 'string' && c.length > 0) ??
+                  (error as { name?: unknown } | null | undefined)?.name
             const snap = breaker.recordFailure(
               candidate.nodeKey,
               candidate.breakerConfig,
               typeof errCode === 'string' ? errCode : undefined,
             )
-            if (!isNetworkFailoverError(error)) throw error
+            if (isAuthFailure) {
+              // Proxy refused credentials: retrying the same credentials on the
+              // same proxy cannot succeed, and must NEVER fall back to direct
+              // (that would bypass the proxy the user required). Fail over to a
+              // healthy standby instead when the body can be replayed.
+              if (candidate.kind === 'primary') {
+                setPrimaryFailed()
+                primaryFailedThisCall = true
+              }
+              if (!canReplayRequest(input, init)) throw error
+              break
+            }
+            if (proxyStatus !== undefined) {
+              // Proxy refused CONNECT with a non-200 status (e.g. 502/503/504):
+              // undici throws RequestAbortedError instead of returning a
+              // Response. Treat like proxy 5xx: retry idempotent requests while
+              // the breaker stays closed, then fail over to healthy standbys.
+              if (candidate.kind === 'primary') {
+                setPrimaryFailed()
+                primaryFailedThisCall = true
+              }
+              if (!canReplayRequest(input, init)) throw error
+              if (
+                !permit.isProbe &&
+                snap.state !== 'open' &&
+                totalRetries < maxRetries &&
+                isIdempotentRequest(input, init)
+              ) {
+                if (signal?.aborted) throw abortError(signal)
+                totalRetries += 1
+                active.onRetry?.(totalRetries, error)
+                const delay = fullJitterBackoff(totalRetries - 1, baseBackoffMs)
+                await sleepWithSignal(delay, signal)
+                continue
+              }
+              break
+            }
+            if (!isNetworkFailoverError(error)) {
+              if (snap.state === 'open' && candidate.kind === 'primary') {
+                setPrimaryFailed()
+                primaryFailedThisCall = true
+              }
+              throw error
+            }
             if (!canReplayRequest(input, init)) {
               // The request body cannot be sent twice, so this request cannot
               // fail over — but the primary is demonstrably down. Record it so
@@ -751,6 +877,7 @@ function installSharedRouter(): RouterState {
       if (
         active.enableFallbackDirect &&
         (isNetworkFailoverError(lastError) || isCircuitBreakerOpenError(lastError)) &&
+        !isProxyAuthError(lastError) &&
         canReplayRequest(input, init)
       ) {
         isFallback = true
