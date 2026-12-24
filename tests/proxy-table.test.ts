@@ -1277,3 +1277,32 @@ test('buildRouteEntry skips standby dispatchers when includeStandbyDispatchers i
   }
 })
 
+
+test('v1.5.2: malformed preset or defaultProxy never throws out of createProxyTable or buildRouteEntry', async () => {
+  const { createProxyTable, buildRouteEntry, normalizeDefaultProxy: normDef } = await import('../lib/index.js')
+  const badProfiles = {
+    BadProto: { protocol: 'bogus', host: '127.0.0.1', port: 7890 },
+    BadPort: { protocol: 'http', host: '127.0.0.1', port: 'abc' },
+    Good: { protocol: 'http', host: '127.0.0.1', port: 7890 },
+  } as any
+
+  const single = buildRouteEntry(
+    'p1',
+    { enabled: true, profileId: 'BadProto', backupProfileIds: ['BadPort', 'BadProto', 'Good'], enableProxyFailover: true } as any,
+    { defaultProxy: normDef({}), profiles: badProfiles, requireEnabled: true, localDirect: true },
+  )
+  assert.equal(single.ok, false)
+  assert.ok(!single.ok && single.problem.includes('BadProto'))
+
+  const table = createProxyTable(
+    {
+      fromPreset: { enabled: true, profileId: 'BadProto' },
+      fromDefault: { enabled: true, useDefault: true },
+      ownBroken: { enabled: true, profileId: 'Good', useDefault: false, breaker: { threshold: 2 } },
+    } as any,
+    { defaultProxy: { host: '127.0.0.1', port: 7890, protocol: 'invalid-proto' } as any, profiles: badProfiles },
+  )
+  assert.equal(table.entries.get('ownBroken')?.proxyOrigin, 'http://127.0.0.1:7890', 'preset-bound route is unaffected by bad defaultProxy')
+  assert.ok(table.problems.get('fromDefault')?.includes('默认代理'), 'useDefault route gets a readable default problem')
+  assert.ok(table.problems.get('fromPreset')?.includes('BadProto'))
+})

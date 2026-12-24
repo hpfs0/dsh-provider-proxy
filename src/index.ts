@@ -234,6 +234,15 @@ function plainBreakerConfig(config: ProxyConfig | undefined): BreakerConfig {
   return normalizeBreakerConfig(fiberValue(config?.breaker) as Partial<BreakerConfig> | undefined)
 }
 
+/** Normalize the shared default proxy, falling back to an empty endpoint when malformed. */
+function safeNormalizedDefaultProxy(raw: Partial<DefaultProxyValue> | undefined): DefaultProxyValue {
+  try {
+    return normalizeDefaultProxy(raw)
+  } catch {
+    return normalizeDefaultProxy({})
+  }
+}
+
 /**
  * Read the two search-split settings, Volatile like every other setting.
  *
@@ -1161,7 +1170,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
     let temporary = false
     const saved = plainProviders(config)[provider]
     const buildOptions = {
-      defaultProxy: normalizeDefaultProxy(plainDefaultProxy(config)),
+      defaultProxy: safeNormalizedDefaultProxy(plainDefaultProxy(config)),
       profiles: plainProfiles(config),
       requireEnabled: false,
       localDirect: plainLocalDirect(config),
@@ -1603,7 +1612,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         SEARCH_DEDICATED_KEY,
         dedicatedRaw,
         {
-          defaultProxy: normalizeDefaultProxy(defaultProxy),
+          defaultProxy: safeNormalizedDefaultProxy(defaultProxy),
           profiles,
           requireEnabled: true,
           localDirect,

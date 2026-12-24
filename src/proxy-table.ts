@@ -126,7 +126,12 @@ export function routeFingerprint(input: RouteFingerprintInput): string {
       ? backups.map(id => {
           const raw = input.profiles?.[id]
           if (raw === undefined) return [id, null]
-          const norm = normalizeDefaultProxy(raw)
+          let norm: DefaultProxyValue
+          try {
+            norm = normalizeDefaultProxy(raw)
+          } catch {
+            return [id, 'invalid']
+          }
           return [
             id,
             norm.protocol,
@@ -398,6 +403,7 @@ export function buildRouteEntry(
   // instead of the card's empty fields.
   const resolved = resolveEndpoint(provider, raw, options.defaultProxy, options.profiles)
   if (!resolved.ok) return { ok: false, problem: resolved.problem }
+  let presetBreaker: Partial<BreakerConfig> | undefined
   if (resolved.binding.kind === 'profile') {
     const preset = resolved.endpoint ?? {}
     // The SAME predicate the default block uses: a preset is one endpoint, and
@@ -410,7 +416,16 @@ export function buildRouteEntry(
         problem: `dsh-provider-proxy: provider "${provider}" 绑定的预设「${resolved.binding.profileId}」不可用：${why}`,
       }
     }
-    effective = withEndpoint(raw, normalizeDefaultProxy(preset))
+    try {
+      const normalized = normalizeDefaultProxy(preset)
+      presetBreaker = normalized.breaker
+      effective = withEndpoint(raw, normalized)
+    } catch (error) {
+      return {
+        ok: false,
+        problem: `dsh-provider-proxy: provider "${provider}" 绑定的预设「${resolved.binding.profileId}」不可用：${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
   } else if (resolved.binding.kind === 'default') {
     const why = defaultProxyProblem(options.defaultProxy)
     if (why !== undefined) {
@@ -510,7 +525,13 @@ export function buildRouteEntry(
       seenStandbys.add(profileId)
       const preset = options.profiles?.[profileId]
       if (!preset) continue
-      const normalizedPreset = normalizeDefaultProxy(preset)
+      let normalizedPreset: DefaultProxyValue
+      try {
+        normalizedPreset = normalizeDefaultProxy(preset)
+      } catch {
+        // Skip a malformed standby preset rather than failing the whole route.
+        continue
+      }
       if (defaultProxyProblem(normalizedPreset) !== undefined) continue
       const standbyRoute = withEndpoint(route, normalizedPreset) as ProviderProxyRouteValue
       const standbyUrl = proxyUrl(standbyRoute)
@@ -537,7 +558,7 @@ export function buildRouteEntry(
 
   const endpointBreaker =
     resolved.binding.kind === 'profile'
-      ? normalizeDefaultProxy(resolved.endpoint).breaker
+      ? presetBreaker
       : resolved.binding.kind === 'default'
         ? options.defaultProxy.breaker
         : undefined
@@ -596,8 +617,24 @@ export function createProxyTable(
 ): { entries: Map<string, RouteEntry>; problems: Map<string, string> } {
   const entries = new Map<string, RouteEntry>()
   const problems = new Map<string, string>()
+  let normalizedDefault: DefaultProxyValue
+  try {
+    normalizedDefault = normalizeDefaultProxy(options.defaultProxy)
+  } catch (error) {
+    // A malformed shared default must not crash every route's build; routes
+    // bound to it report the reason, and independent routes keep routing.
+    const message = `dsh-provider-proxy: 顶层默认代理配置无效：${error instanceof Error ? error.message : String(error)}`
+    for (const [provider, raw] of Object.entries(config ?? {})) {
+      if (raw?.enabled !== true) continue
+      const boundToPreset = typeof raw.profileId === 'string' && raw.profileId.trim().length > 0
+      if (!boundToPreset && raw.useDefault === true) {
+        problems.set(provider, message)
+      }
+    }
+    normalizedDefault = normalizeDefaultProxy({})
+  }
   const buildOptions: RouteBuildOptions = {
-    defaultProxy: normalizeDefaultProxy(options.defaultProxy),
+    defaultProxy: normalizedDefault,
     profiles: options.profiles,
     requireEnabled: true,
     localDirect: options.localDirect !== false,
@@ -606,9 +643,17 @@ export function createProxyTable(
 
   for (const [provider, raw] of Object.entries(config ?? {})) {
     if (raw?.enabled !== true) continue
-    const built = buildRouteEntry(provider, raw, buildOptions)
-    if (!built.ok) problems.set(provider, built.problem)
-    else entries.set(provider, built.entry)
+    if (problems.has(provider)) continue
+    try {
+      const built = buildRouteEntry(provider, raw, buildOptions)
+      if (!built.ok) problems.set(provider, built.problem)
+      else entries.set(provider, built.entry)
+    } catch (error) {
+      problems.set(
+        provider,
+        error instanceof Error ? error.message : `dsh-provider-proxy: ${String(error)}`,
+      )
+    }
   }
 
   return { entries, problems }

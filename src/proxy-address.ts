@@ -46,6 +46,7 @@ const IPV6_CHARS = /^[0-9a-f:.]+$/i
  * a page-says-valid / Host-says-fatal disagreement.
  */
 export function proxyHostProblem(rawHost?: string): string | undefined {
+  if (rawHost !== undefined && typeof rawHost !== 'string') return PROXY_HOST_INVALID
   const host = (rawHost ?? '').trim()
   if (host.length === 0) return '未填写代理地址'
 
