@@ -650,6 +650,9 @@ function installSharedRouter(): RouterState {
         const candidate = candidates[i]
         const permit = breaker.allowRequest(candidate.nodeKey, candidate.breakerConfig)
         if (!permit.allowed) {
+          if (breaker.snapshot(candidate.nodeKey, candidate.breakerConfig).lastError === 'HTTP_407') {
+            sawAuthError = true
+          }
           const openError = new CircuitBreakerOpenError(candidate.nodeKey, permit.cooldownRemainingMs)
           if (lastError === undefined) lastError = openError
           if (candidate.kind === 'primary') primaryFailedThisCall = true

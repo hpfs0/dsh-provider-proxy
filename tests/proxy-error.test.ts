@@ -646,3 +646,40 @@ test('first HTTP 407 on POST marks primary failed and fails over immediately bef
     router.release()
   }
 })
+
+test('breaker opened by HTTP_407 blocks direct fallback on subsequent requests', async () => {
+  const proxy407 = await startForwardingProxy(407, 407)
+  const origin = await startOrigin(false)
+  const router = acquireFetchRouter()
+  const agent = new ProxyAgent({ uri: `http://127.0.0.1:${proxy407.port}` })
+  const breaker = createCircuitBreakerRegistry()
+  let fallbackCalls = 0
+  const scope = {
+    dispatcher: agent,
+    proxyOrigin: `http://127.0.0.1:${proxy407.port}`,
+    primaryNodeKey: 'node-auth-open',
+    circuitBreaker: breaker,
+    enableFallbackDirect: true,
+    onFallback: () => {
+      fallbackCalls += 1
+    },
+    breakerConfig: { threshold: 1, cooldownMs: 60_000, sampleSize: 6, errorRatePct: 50 },
+  }
+  try {
+    // 1st request trips the breaker with HTTP_407.
+    await assert.rejects(() => router.run(scope as any, () => fetch(origin.url, { method: 'GET' })))
+    assert.equal(breaker.peekState('node-auth-open', scope.breakerConfig), 'open')
+    assert.equal(breaker.snapshot('node-auth-open', scope.breakerConfig).lastError, 'HTTP_407')
+    // 2nd request hits the open breaker — must NOT fall back to direct!
+    await assert.rejects(
+      () => router.run(scope as any, () => fetch(origin.url, { method: 'GET' })),
+      /CIRCUIT_OPEN|熔断/,
+    )
+    assert.equal(fallbackCalls, 0, 'open breaker caused by HTTP_407 must never degrade to direct')
+  } finally {
+    await agent.close()
+    await proxy407.close()
+    await origin.close()
+    router.release()
+  }
+})
