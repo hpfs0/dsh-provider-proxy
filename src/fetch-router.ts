@@ -747,7 +747,10 @@ function installSharedRouter(): RouterState {
                   `HTTP_${response.status}`,
                   permit,
                 )
-                if (snap.state === 'open') {
+                if (response.status === 407) {
+                  sawAuthError = true
+                }
+                if (snap.state === 'open' || response.status === 407) {
                   if (candidate.kind === 'primary') {
                     setPrimaryFailed()
                     primaryFailedThisCall = true
@@ -764,7 +767,10 @@ function installSharedRouter(): RouterState {
                     try {
                       await response.body?.cancel?.()
                     } catch {}
-                    lastError = new CircuitBreakerOpenError(candidate.nodeKey, snap.cooldownRemainingMs)
+                    lastError =
+                      snap.state === 'open'
+                        ? new CircuitBreakerOpenError(candidate.nodeKey, snap.cooldownRemainingMs)
+                        : new Error('Proxy Authentication Required (407)')
                     break
                   }
                 }

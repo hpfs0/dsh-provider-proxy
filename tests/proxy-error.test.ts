@@ -601,3 +601,48 @@ test('CONNECT 403 does not retry on same proxy and primary 407 + standby down ne
     await new Promise<void>(resolve => httpsTarget.close(() => resolve()))
   }
 })
+
+test('first HTTP 407 on POST marks primary failed and fails over immediately before breaker opens', async () => {
+  const proxy407 = await startForwardingProxy(407, 407)
+  const proxyOk = await startForwardingProxy(200, 200)
+  const origin = await startOrigin(false)
+  let primaryMarkedFailed = false
+  let failoverTo: string | undefined
+  const router = acquireFetchRouter()
+  const primaryAgent = new ProxyAgent({ uri: `http://127.0.0.1:${proxy407.port}` })
+  const standbyAgent = new ProxyAgent({ uri: `http://127.0.0.1:${proxyOk.port}` })
+  try {
+    const res = (await router.run(
+      {
+        dispatcher: primaryAgent,
+        proxyOrigin: `http://127.0.0.1:${proxy407.port}`,
+        enableProxyFailover: true,
+        standbyDispatchers: [
+          {
+            profileId: 'standby-ok',
+            proxyOrigin: `http://127.0.0.1:${proxyOk.port}`,
+            dispatcher: standbyAgent,
+          },
+        ],
+        breakerConfig: { threshold: 5, cooldownMs: 30_000, sampleSize: 6, errorRatePct: 50 },
+        markPrimaryFailed: () => {
+          primaryMarkedFailed = true
+        },
+        onFailover: id => {
+          failoverTo = id
+        },
+      } as any,
+      () => fetch(origin.url, { method: 'POST', body: '{}' }),
+    )) as Response
+    assert.equal(res.status, 200)
+    assert.equal(primaryMarkedFailed, true, 'primary must be marked failed on first 407')
+    assert.equal(failoverTo, 'standby-ok', 'first 407 must fail over immediately before breaker opens')
+  } finally {
+    await primaryAgent.close()
+    await standbyAgent.close()
+    await proxy407.close()
+    await proxyOk.close()
+    await origin.close()
+    router.release()
+  }
+})
