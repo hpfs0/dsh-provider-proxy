@@ -674,3 +674,23 @@ test('onSettle reports measured elapsed ms for proxied responses', async () => {
     await proxy.close()
   }
 })
+
+test('contextualIterable forwards arguments passed to iterator.next(value)', async () => {
+  const router = acquireFetchRouter()
+  try {
+    const stream = router.wrap(
+      { dispatcher: { close: async () => {} } },
+      () =>
+        (async function* () {
+          const received = yield 'ready'
+          yield received
+        })(),
+    )
+    const it = stream[Symbol.asyncIterator]()
+    assert.deepEqual(await it.next(), { value: 'ready', done: false })
+    assert.deepEqual(await it.next('payload-123'), { value: 'payload-123', done: false })
+    assert.deepEqual(await it.next(), { value: undefined, done: true })
+  } finally {
+    router.release()
+  }
+})

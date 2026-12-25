@@ -1002,7 +1002,11 @@ function contextualIterable(
         return iterator
       }
 
-      const invoke = (method: 'next' | 'return' | 'throw', value?: unknown): Promise<IteratorResult<unknown>> =>
+      const invoke = (
+        method: 'next' | 'return' | 'throw',
+        hasValue: boolean,
+        value?: unknown,
+      ): Promise<IteratorResult<unknown>> =>
         storage.run(store, () => {
           // A stream abandoned before its first next() must not touch the adapter.
           if (method === 'return' && iterator === undefined) {
@@ -1022,7 +1026,7 @@ function contextualIterable(
               return Promise.reject(value)
             }
             const result = Promise.resolve(
-              Reflect.apply(operation, target, method === 'next' ? [] : [value]),
+              Reflect.apply(operation, target, hasValue ? [value] : []),
             )
             // A stream that ends without ever issuing a request must release its
             // claim too, or a retired dispatcher would never be closed at all.
@@ -1045,9 +1049,9 @@ function contextualIterable(
         })
 
       return {
-        next: (value?: unknown) => invoke('next', value),
-        return: (value?: unknown) => invoke('return', value),
-        throw: (value?: unknown) => invoke('throw', value),
+        next: (...args: [] | [unknown]) => invoke('next', args.length > 0, args[0]),
+        return: (...args: [] | [unknown]) => invoke('return', args.length > 0, args[0]),
+        throw: (...args: [] | [unknown]) => invoke('throw', args.length > 0, args[0]),
         [Symbol.asyncIterator]() {
           return this
         },
