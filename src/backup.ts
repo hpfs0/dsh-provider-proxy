@@ -208,6 +208,8 @@ function redactPassword<T extends { password: string }>(endpoint: T): T {
  * field would be re-defaulted to `''` on import anyway, and keeping the key
  * makes the redaction visible to anyone who opens the file.
  */
+const RESERVED_DICT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 export function buildBackup(
   source: BackupSource,
   options: { includePasswords: boolean; now?: Date } = { includePasswords: false },
@@ -218,11 +220,13 @@ export function buildBackup(
 
   const providers: Record<string, ProviderProxyRouteValue> = {}
   for (const [id, raw] of Object.entries(source.providers ?? {})) {
+    if (RESERVED_DICT_KEYS.has(id)) continue
     providers[id] = hide(fillRoute(raw))
   }
 
   const proxyProfiles: Record<string, DefaultProxyValue> = {}
   for (const [name, raw] of Object.entries(source.proxyProfiles ?? {})) {
+    if (RESERVED_DICT_KEYS.has(name)) continue
     proxyProfiles[name] = hide(normalizeEndpoint(raw))
   }
 
@@ -491,6 +495,9 @@ export function parseBackup(text: string): BackupParseResult {
 
   const providers: Record<string, ProviderProxyRouteValue> = {}
   for (const [id, value] of Object.entries((root.providers ?? {}) as Record<string, unknown>)) {
+    if (RESERVED_DICT_KEYS.has(id)) {
+      return { ok: false, error: `providers 包含非法键名 "${id}"` }
+    }
     if (!isPlainObject(value)) return { ok: false, error: `providers.${id} 必须是一个对象` }
     const why = endpoint(value, `providers.${id}`)
     if (why !== undefined) return { ok: false, error: why }
@@ -511,6 +518,9 @@ export function parseBackup(text: string): BackupParseResult {
   for (const [name, value] of Object.entries(
     (root.proxyProfiles ?? {}) as Record<string, unknown>,
   )) {
+    if (RESERVED_DICT_KEYS.has(name)) {
+      return { ok: false, error: `proxyProfiles 包含非法键名 "${name}"` }
+    }
     if (!isPlainObject(value)) return { ok: false, error: `proxyProfiles.${name} 必须是一个对象` }
     const why = endpoint(value, `proxyProfiles.${name}`)
     if (why !== undefined) return { ok: false, error: why }

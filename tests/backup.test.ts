@@ -958,3 +958,12 @@ test('N30 fix: partial endpoint breaker overrides and per-route breaker survive 
   assert.deepEqual(parsed.document.proxyProfiles.Fast.breaker, { errorRatePct: 25 })
   assert.deepEqual(parsed.document.defaultProxy.breaker, { cooldownMs: 5000 })
 })
+
+test('parseBackup rejects __proto__, constructor, and prototype dictionary keys', () => {
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    const pRes = parseBackup(`{"providers":{"${key}":{"enabled":true}}}`)
+    assert.equal(pRes.ok, false, `providers.${key} must be rejected`)
+    const profRes = parseBackup(`{"proxyProfiles":{"${key}":{"host":"127.0.0.1","port":7890}}}`)
+    assert.equal(profRes.ok, false, `proxyProfiles.${key} must be rejected`)
+  }
+})
