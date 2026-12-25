@@ -10061,3 +10061,49 @@ test('catalog preserves lastUse.ms so real requests feed dashboard average laten
     restore()
   }
 })
+
+test('promoteToDefault resets proxyTls flags when promoting an http card over a socks5s default', async () => {
+  const { mod, restore } = loadBundle(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ providers: [{ id: 'openai', name: 'OpenAI', live: true }] }),
+  }))
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        defaultProxy: {
+          protocol: 'socks5',
+          host: '127.0.0.1',
+          port: 1080,
+          proxyTls: true,
+          proxyTlsRejectUnauthorized: false,
+        },
+        providers: {
+          openai: { enabled: true, protocol: 'http', host: '10.0.0.2', port: 7890 },
+        },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+    const findBy = (n: any, pred: (x: any) => boolean, out: any[] = []): any[] => {
+      if (!n || typeof n !== 'object') return out
+      if (pred(n)) out.push(n)
+      for (const c of [...(Array.isArray(n) ? n : []), ...(n.children ?? [])]) findBy(c, pred, out)
+      return out
+    }
+    const promoteBtn = findBy(
+      render(),
+      n => n.type === 'button' && textsOf(n).includes('设为默认代理'),
+    )[0]
+    assert.ok(promoteBtn, 'promote button rendered')
+    promoteBtn.props.onClick()
+    await writeSettle()
+    const write = harness.writes[harness.writes.length - 1]
+    const byPath = new Map(write.ops.map((op: any) => [op.path.join('.'), op.value]))
+    assert.equal(byPath.get('defaultProxy.protocol'), 'http')
+    assert.equal(byPath.get('defaultProxy.proxyTls'), false)
+    assert.equal(byPath.get('defaultProxy.proxyTlsRejectUnauthorized'), true)
+  } finally {
+    restore()
+  }
+})

@@ -2119,10 +2119,8 @@ function renderPage(ctx: any): unknown {
       port: route.port,
       username: route.username,
       password: route.password,
-    }
-    if (route.protocol === 'socks5') {
-      endpoint.proxyTls = route.proxyTls
-      endpoint.proxyTlsRejectUnauthorized = route.proxyTlsRejectUnauthorized
+      proxyTls: route.protocol === 'socks5' ? route.proxyTls : false,
+      proxyTlsRejectUnauthorized: route.protocol === 'socks5' ? route.proxyTlsRejectUnauthorized : true,
     }
     applyDefaultUrl(endpoint)
   }
