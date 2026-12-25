@@ -44,6 +44,7 @@ import {
   normalizeHeartbeatConfig,
   normalizePartialBreakerConfig,
   normalizePoolRoutingPolicy,
+  normalizeRetryBackoffBaseMs,
   type BreakerConfig,
   type DefaultProxyValue,
   type PoolRoutingPolicy,
@@ -240,11 +241,7 @@ export function buildBackup(
     Number.isInteger(retryAttemptsRaw) && retryAttemptsRaw >= 0 && retryAttemptsRaw <= 3
       ? retryAttemptsRaw
       : 0
-  const retryBackoffRaw = Number(source.retryBackoffBaseMs)
-  const retryBackoffBaseMs =
-    Number.isFinite(retryBackoffRaw) && retryBackoffRaw >= 0
-      ? retryBackoffRaw
-      : 200
+  const retryBackoffBaseMs = normalizeRetryBackoffBaseMs(source.retryBackoffBaseMs)
 
   return {
     version: BACKUP_VERSION,
@@ -562,10 +559,7 @@ export function parseBackup(text: string): BackupParseResult {
       typeof root.retryAttempts === 'number' && Number.isInteger(root.retryAttempts) && root.retryAttempts >= 0 && root.retryAttempts <= 3
         ? root.retryAttempts
         : 0,
-    retryBackoffBaseMs:
-      typeof root.retryBackoffBaseMs === 'number' && Number.isFinite(root.retryBackoffBaseMs) && root.retryBackoffBaseMs >= 0
-        ? root.retryBackoffBaseMs
-        : 200,
+    retryBackoffBaseMs: normalizeRetryBackoffBaseMs(root.retryBackoffBaseMs),
     poolRoutingPolicy: normalizePoolRoutingPolicy(root.poolRoutingPolicy),
     breaker: normalizeBreakerConfig(root.breaker as Partial<BreakerConfig> | undefined),
   }

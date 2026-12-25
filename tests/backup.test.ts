@@ -967,3 +967,11 @@ test('parseBackup rejects __proto__, constructor, and prototype dictionary keys'
     assert.equal(profRes.ok, false, `proxyProfiles.${key} must be rejected`)
   }
 })
+
+test('backup floors fractional retryBackoffBaseMs consistently with schema-defaults', () => {
+  const built = buildBackup({ providers: {}, retryBackoffBaseMs: 123.9 })
+  assert.equal(built.retryBackoffBaseMs, 123)
+  const parsed = parseBackup(JSON.stringify({ providers: {}, retryBackoffBaseMs: 456.7 }))
+  assert.equal(parsed.ok, true)
+  if (parsed.ok) assert.equal(parsed.document.retryBackoffBaseMs, 456)
+})
