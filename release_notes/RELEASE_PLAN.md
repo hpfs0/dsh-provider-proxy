@@ -35,6 +35,7 @@
 | **v1.5.0** | HA Part 2: Latency-Aware Routing & Circuit Breaker | N27、N28、N30（Schema v5、ARIA 治理与测试封顶） | minor：备份 v5 + 调度与熔断行为 | 见发布说明 | 2026-12-14（已发布） |
 | **v1.5.1** | Reliability, DSH 0.3.x Compat & Perf Fixes | 单路由熔断覆盖、5xx/407 切换、直连搜索隔离、备用指纹失效、DSH 0.3.x 兼容、前端预计算与自检性能 | patch：Schema v5 不变 | 见发布说明 | 2026-12-18（已发布） |
 | **v1.5.2** | Proxy Tunnel Errors, Breaker Concurrency & Performance | 407/隧道错误即时切换与禁止直连降级、熔断在途/半开竞态与重试复检、局部熔断覆盖继承与 UI、轮询自停修复、rebuild 连接池复用与前端惰性渲染 | patch：Schema v5 不变 | 见发布说明 | 见 RELEASE_NOTES_152.md |
+| **v1.5.3** | Post-Release Hardening & Security | reset-hits 仅 POST、备份保留键拒绝、407 熔断冷却期禁止直连降级与熔断前即切换、仪表盘延迟口径、异步流 next(value) 透传、自检畸形路由容错、promoteToDefault 重置 proxyTls、retryBackoffBaseMs 取整一致 | patch：Schema v5 不变 | 见发布说明 | 见 RELEASE_NOTES_153.md |
 
 版本号理由：
 
@@ -233,3 +234,4 @@
 | 2026-12-14 | 标记 v1.4.2 / v1.5.0 已发布，补充 v1.5.0 发布范围与门禁记录 |
 | 2026-12-18 | 标记 v1.5.1 已发布，补充 v1.5.1 修复、DSH 0.3.x 兼容与性能优化门禁记录 |
 | 2026-12-24 | 在 v1.5.2 分支提交评审修复与性能优化补丁（v1.5.2，Schema v5 不变） |
+| 2026-12-25 | 新建 release/v1.5.3 分支，提交发布后复评修复与安全加固补丁（v1.5.3，Schema v5 不变，646/646 通过） |
