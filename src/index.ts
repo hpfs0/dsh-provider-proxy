@@ -1937,11 +1937,21 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         },
       })
 
-      // Reset hits counter.
+      // Reset hits counter (POST-only, matching /dsh-provider-proxy/test).
       wctx?.webServer?.register?.({
         kind: 'exact',
         path: '/dsh-provider-proxy/reset-hits',
-        handler: (_req: any, res: any) => {
+        handler: (req: any, res: any) => {
+          if (req?.method !== 'POST') {
+            const text = JSON.stringify({ ok: false, kind: 'method', error: '重置端点只接受 POST' })
+            res.writeHead(405, {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': 'no-store',
+              'content-length': Buffer.byteLength(text),
+            })
+            res.end(text)
+            return
+          }
           hits.clear()
           latencyTracker.resetHits()
           // The search counters are the same kind of record as `hits`, so the

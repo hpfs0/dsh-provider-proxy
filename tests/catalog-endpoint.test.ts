@@ -196,3 +196,26 @@ test('N15: the endpoint reports null when the environment has no proxy', () => {
     }
   }
 })
+
+test('reset-hits rejects non-POST requests with 405 and accepts POST', () => {
+  const { routes } = mountHost({ listProviders: () => [], listConfigurableProviders: () => [] })
+  const route = routes.get('/dsh-provider-proxy/reset-hits')
+  assert.ok(route, 'reset-hits endpoint must be registered')
+  const call = method => {
+    const chunks = []
+    const res = {
+      statusCode: 0,
+      headers: {},
+      writeHead(status, headers) { res.statusCode = status; res.headers = headers; return res },
+      end(text) { chunks.push(text) },
+    }
+    route.handler({ method }, res)
+    return { status: res.statusCode, body: JSON.parse(chunks.join('')) }
+  }
+  const getRes = call('GET')
+  assert.equal(getRes.status, 405)
+  assert.equal(getRes.body.ok, false)
+  const postRes = call('POST')
+  assert.equal(postRes.status, 200)
+  assert.equal(postRes.body.ok, true)
+})
