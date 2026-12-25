@@ -1247,7 +1247,16 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       // endpoint differs from the table's is exactly the case this rebuild
       // exists for, so it is built here like a disabled one and released when
       // the check ends.
-      const built = buildRouteEntry(provider, configured, buildOptions)
+      let built: ReturnType<typeof buildRouteEntry>
+      try {
+        built = buildRouteEntry(provider, configured, buildOptions)
+      } catch (error) {
+        return {
+          ok: false,
+          kind: 'route-rejected',
+          error: bareMessage(error instanceof Error ? error.message : String(error)),
+        }
+      }
       if (!built.ok) {
         return { ok: false, kind: 'route-rejected', error: bareMessage(built.problem) }
       }

@@ -1421,3 +1421,18 @@ test('self-check on disabled or direct-routed provider does not mutate heartbeat
   }
 })
 
+test('malformed disabled route returns route-rejected (200) instead of internal 500', async () => {
+  const { routes } = mountHost({
+    providers: {
+      get: () => ({
+        badRoute: { enabled: false, protocol: 'invalid-proto', host: '127.0.0.1', port: 'abc' },
+      }),
+    },
+  })
+  const res = await selfCheck(routes, { provider: 'badRoute' })
+  assert.equal(res.status, 200)
+  assert.equal(res.body.ok, false)
+  assert.equal(res.body.kind, 'route-rejected')
+  assert.ok(typeof res.body.error === 'string' && res.body.error.length > 0)
+})
+
