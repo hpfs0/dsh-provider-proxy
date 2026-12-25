@@ -4357,6 +4357,8 @@ test('a card promotes its own endpoint to the shared default', async () => {
         ['defaultProxy', 'port', 7890],
         ['defaultProxy', 'username', ''],
         ['defaultProxy', 'password', ''],
+        ['defaultProxy', 'proxyTls', false],
+        ['defaultProxy', 'proxyTlsRejectUnauthorized', true],
       ],
     )
   } finally {
@@ -4537,6 +4539,8 @@ test('N8: promoting over an inherited default asks before replacing it', async (
         ['port', 7891],
         ['username', ''],
         ['password', ''],
+        ['proxyTls', false],
+        ['proxyTlsRejectUnauthorized', true],
       ],
     )
   } finally {

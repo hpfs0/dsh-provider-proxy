@@ -473,7 +473,7 @@ test('N24: /providers publishes the split plan and its counters, and reset clear
     const reset = harness.routes.get('/dsh-provider-proxy/reset-hits')
     assert.ok(reset, 'the reset endpoint is registered')
     const res = { writeHead() {}, end() {} }
-    ;(reset as any)({}, res)
+    ;(reset as any)({ method: 'POST' }, res)
 
     const after = cataloguePayload(harness)
     assert.equal(after.search.hits, 0, 'reset clears the search counters too')

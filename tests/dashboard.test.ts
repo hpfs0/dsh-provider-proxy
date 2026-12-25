@@ -339,7 +339,7 @@ test('N19: reset-hits endpoint clears hits counter on Host', async () => {
     end() {},
   }
 
-  resetRoute.handler({}, res)
+  resetRoute.handler({ method: 'POST' }, res)
   assert.equal(res.statusCode, 200)
 
   // Verify hits cleared
