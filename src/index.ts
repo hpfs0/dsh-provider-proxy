@@ -454,6 +454,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
       selectedProfileId?: string
       retries?: number
       direct?: boolean
+      ms?: number
     }
   >()
   const bump = (provider: string, token: number | undefined): void => {
@@ -466,10 +467,14 @@ export function apply(ctx: any, config?: ProxyConfig): void {
   const settle = (provider: string, token: number | undefined) => (
     ok: boolean,
     detail: unknown,
-    meta?: { fallback?: boolean; failoverProfileId?: string; selectedProfileId?: string; retries?: number; direct?: boolean },
+    meta?: { fallback?: boolean; failoverProfileId?: string; selectedProfileId?: string; retries?: number; direct?: boolean; ms?: number },
   ): void => {
     if (routeStates.get(provider)?.token !== token) return
     const previous = lastUse.get(provider)
+    const latencyField =
+      typeof meta?.ms === 'number' && Number.isFinite(meta.ms) && meta.ms > 0
+        ? { ms: Math.round(meta.ms) }
+        : {}
     if (meta?.failoverProfileId && ok) {
       lastUse.set(provider, {
         startedAt: previous?.startedAt ?? Date.now(),
@@ -478,6 +483,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         code: `[故障切换: 备用节点 ${meta.failoverProfileId}]`,
         failoverProfileId: meta.failoverProfileId,
         ...(meta.retries ? { retries: meta.retries } : {}),
+        ...latencyField,
       })
     } else if (meta?.fallback && ok) {
       lastUse.set(provider, {
@@ -487,6 +493,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         code: '[告警: 代理宕机，已降级直连]',
         fallback: true,
         ...(meta.retries ? { retries: meta.retries } : {}),
+        ...latencyField,
       })
     } else {
       lastUse.set(provider, {
@@ -498,6 +505,7 @@ export function apply(ctx: any, config?: ProxyConfig): void {
         ...(meta?.selectedProfileId ? { selectedProfileId: meta.selectedProfileId } : {}),
         ...(meta?.retries ? { retries: meta.retries } : {}),
         ...(meta?.direct ? { direct: true } : {}),
+        ...latencyField,
       })
       if (ok && !meta?.direct && !meta?.selectedProfileId && !meta?.failoverProfileId && !meta?.fallback) {
         const hb = heartbeatStates.get(provider)

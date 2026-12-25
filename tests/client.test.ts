@@ -10031,3 +10031,33 @@ test('v1.5.2: breaker override edits merge sibling fields, stay visible while de
     restore()
   }
 })
+
+test('catalog preserves lastUse.ms so real requests feed dashboard average latency', async () => {
+  const now = Date.now()
+  const { mod, restore } = loadBundle(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      providers: [{ id: 'openai', name: 'OpenAI', live: true }],
+      lastUse: {
+        openai: { startedAt: now - 50, at: now, ok: true, code: '200', ms: 123 },
+      },
+    }),
+  }))
+  try {
+    const harness = mountPlugin(mod, {
+      value: {
+        providers: { openai: { enabled: true, protocol: 'http', host: '127.0.0.1', port: 7890 } },
+      },
+    })
+    const [, render] = renderPage(mod, harness)
+    await settle()
+    const texts = textsOf(render())
+    assert.ok(
+      texts.some(t => t.includes('123 ms')),
+      `dashboard average latency must include lastUse.ms, got: ${texts.join(' | ')}`,
+    )
+  } finally {
+    restore()
+  }
+})

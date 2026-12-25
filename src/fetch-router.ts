@@ -368,7 +368,7 @@ export interface RouterStore {
   onSettle?: (
     ok: boolean,
     detail: unknown,
-    meta?: { fallback?: boolean; failoverProfileId?: string; selectedProfileId?: string; retries?: number },
+    meta?: { fallback?: boolean; failoverProfileId?: string; selectedProfileId?: string; retries?: number; ms?: number },
   ) => void
   /**
    * Decide whether one request is proxied or sent directly, given its target
@@ -636,6 +636,7 @@ function installSharedRouter(): RouterState {
     let failoverProfileId: string | undefined
     let selectedProfileId: string | undefined
     let primaryFailedThisCall = false
+    let lastElapsedMs: number | undefined
 
     const maxRetries = Math.max(0, Math.min(3, active.retryAttempts ?? 0))
     const baseBackoffMs = active.retryBackoffBaseMs ?? 200
@@ -680,6 +681,7 @@ function installSharedRouter(): RouterState {
               dispatcher: candidate.dispatcher as never,
             } as never)
             const elapsedMs = Math.max(0, performance.now() - attemptStarted)
+            lastElapsedMs = Math.round(elapsedMs)
 
             // N29: HTTP 502/503/504 retryable if body is replayable and retries remain
             // (Half-Open permits strictly 1 single trial attempt without N29 amplification)
@@ -891,6 +893,7 @@ function installSharedRouter(): RouterState {
         canReplayRequest(input, init)
       ) {
         isFallback = true
+        lastElapsedMs = undefined
         active.onFallback?.()
         return nativeFetch.call(globalThis, input, init)
       }
@@ -915,6 +918,7 @@ function installSharedRouter(): RouterState {
               failoverProfileId,
               selectedProfileId,
               retries: totalRetries,
+              ...(lastElapsedMs !== undefined ? { ms: lastElapsedMs } : {}),
             })
           },
           (error: unknown) =>
@@ -923,6 +927,7 @@ function installSharedRouter(): RouterState {
               failoverProfileId,
               selectedProfileId,
               retries: totalRetries,
+              ...(lastElapsedMs !== undefined ? { ms: lastElapsedMs } : {}),
             }),
         )
         .catch(() => undefined)

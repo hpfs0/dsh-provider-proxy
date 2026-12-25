@@ -646,3 +646,31 @@ test('globalThis.Request input is normalized for npm undici and routed through p
     await new Promise<void>(resolve => proxy.close(() => resolve()))
   }
 })
+
+test('onSettle reports measured elapsed ms for proxied responses', async () => {
+  const proxy = await startRecordingProxy()
+  const router = acquireFetchRouter()
+  const agent = new ProxyAgent({ uri: `http://127.0.0.1:${proxy.port}` })
+  let settledMeta: any
+  const done = new Promise<void>(resolve => {
+    void router.run(
+      {
+        dispatcher: agent,
+        onSettle: (_ok, _detail, meta) => {
+          settledMeta = meta
+          resolve()
+        },
+      },
+      () => fetch('http://example.invalid/v1/latency'),
+    )
+  })
+  try {
+    await done
+    assert.equal(typeof settledMeta?.ms, 'number', 'onSettle meta includes numeric ms')
+    assert.ok(settledMeta.ms >= 0 && Number.isInteger(settledMeta.ms))
+  } finally {
+    await agent.close()
+    router.release()
+    await proxy.close()
+  }
+})

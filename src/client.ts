@@ -5994,7 +5994,7 @@ function renderPage(ctx: any): unknown {
             h('span', null, t.metricLatencyTitle),
           ),
         ),
-        h('div', { className: styles.metricValue, style: S.metricValue }, h('span', null, avgLatency.formatted)),
+        h('div', { className: styles.metricValue, style: S.metricValue }, h('span', null, avgLatency.latencyFormatted)),
         h(
           'div',
           { className: styles.metricSub, style: S.metricSub },

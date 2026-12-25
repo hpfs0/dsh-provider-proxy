@@ -43,6 +43,8 @@ export type LastUse = {
   retries?: number
   /** True when the outcome came from a direct (non-proxied) search call. */
   direct?: boolean
+  /** Measured latency in milliseconds for the last completed request. */
+  ms?: number
 }
 
 export type HeartbeatState = {
@@ -397,6 +399,9 @@ export async function fetchCatalog(): Promise<Catalog> {
           ? { retries: Math.floor(entry.retries) }
           : {}),
         ...(entry.direct === true ? { direct: true } : {}),
+        ...(typeof entry.ms === 'number' && Number.isFinite(entry.ms) && entry.ms > 0
+          ? { ms: Math.round(entry.ms) }
+          : {}),
       }
     }
   }
