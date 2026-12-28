@@ -74,7 +74,7 @@
     "@deepseek-ai/cordis": ">=4.0.4 <5.0.0-0 || >=4.2.0-alpha.1 <5.0.0-0"
   },
   "devDependencies": {
-    "@deepseek-ai/schemastery": "~3.20.0",
+    "@deepseek-ai/schemastery": "~3.21.0",
     "@types/node": "^22.13.3",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.3"
