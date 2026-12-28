@@ -1,6 +1,6 @@
 # dsh-provider-proxy [![DSH Market](https://raw.githubusercontent.com/2BingLing/dsh-market/master/assets/readme/badge-listed-zh.svg)](https://dsh.market/)
 
-为 **DeepSeek Harness**（`0.2.0-rc.1` – `0.3.x`）提供**按 Provider 独立配置正向代理**的插件。在设置页中为每个已激活的 provider 单独决定是否走代理及目标出口；未启用的 provider 与 DSH 的其他流量保持直连。
+为 **DeepSeek Harness**（`0.2.0-rc.1` – `0.4.x`）提供**按 Provider 独立配置正向代理**的插件。在设置页中为每个已激活的 provider 单独决定是否走代理及目标出口；未启用的 provider 与 DSH 的其他流量保持直连。
 
 支持 **DSH 桌面版** 与 **`dsh web`**（Node `^22.19.0 || >=24.0.0`）。版本变更记录见 [`release_notes/`](./release_notes/)。
 
@@ -127,6 +127,7 @@ DeepSeek Harness 未提供按单个 provider 注入 HTTP transport 的官方 API
 - **认证成对填写**：用户名与密码需同时填写或同时留空（纯空白视为未填），暂不支持空密码认证代理。
 - **SOCKS5 实验性 API**：底层依赖 `undici` 内置的 `Socks5ProxyAgent`（含 `proxyTls`），目前为 *Experimental* 状态。
 - **搜索与抓取边界**：`web_search` 支持代理路由；`web_fetch` 使用 `undici` 进程级 env `dispatcher`，需通过 `HTTP_PROXY` / `HTTPS_PROXY` 等环境变量控制。
+- **辅助模型路由（DSH `0.4.x`）**：DSH `0.4.x` 的辅助模型任务（如标题生成、思维链翻译、Auto-review 等）按各自选定的 `provider` 独立匹配本插件的代理规则。若主模型与辅助模型使用不同 `provider`（例如辅助任务默认回落至 `deepseek-account`），需分别为对应 `provider` 配置代理。
 - **DNS 与分流**：命中 `bypassHosts` 或 `localDirect` 的目标由本机解析直连，SOCKS5 下会经过本机 DNS。
 - **不支持项**：不支持 PAC、不读取系统代理、不改写 provider `baseURL`；绕过 `globalThis.fetch` 自行建连的上游不受控。
 - **管理端点鉴权**：`/dsh-provider-proxy/*` 依赖 DSH `webServer` 自身的访问边界，建议仅绑定 loopback。
