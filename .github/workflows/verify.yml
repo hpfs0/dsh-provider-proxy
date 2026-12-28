@@ -14,15 +14,19 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22.20.0: the floor of the published engines.node range (^22.19.0).
+        # 24: matches the runtime required by DeepSeek Harness 0.3.x / 0.4.x (^24.22.3).
+        node-version: ['22.20.0', '24']
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          # The floor of the published engines range (`^22.19.0`): the oldest
-          # runtime the plugin claims to support is the one that must stay green.
           # `npm ci` runs `prepare`, so `lib/` is built before anything imports it.
-          node-version: '22.20.0'
+          node-version: ${{ matrix.node-version }}
           cache: npm
 
       - run: npm ci
