@@ -131,8 +131,8 @@ test('the package declares where its source lives', () => {
   assert.ok(pkg.author, 'package.json must declare an author')
 })
 
-test('engines.dsh and dsh.engines.dsh stay aligned and admit DSH 0.2.x and 0.3.x', () => {
+test('engines.dsh and dsh.engines.dsh stay aligned and admit DSH 0.2.x through 0.4.x', () => {
   assert.equal(typeof pkg.engines?.dsh, 'string')
   assert.equal(pkg.dsh?.engines?.dsh, pkg.engines.dsh, 'top-level engines.dsh and dsh.engines.dsh must match')
-  assert.match(pkg.engines.dsh, />=0\.2\.0-rc\.1\s+<0\.4\.0/)
+  assert.match(pkg.engines.dsh, />=0\.2\.0-rc\.1\s+<0\.5\.0-0/)
 })
